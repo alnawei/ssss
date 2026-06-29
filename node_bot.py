@@ -2,20 +2,26 @@ import asyncio
 import re
 import base64
 import aiohttp
+import json
+import urllib.parse
+import os
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-import json
-import urllib.parse
+from aiogram.types import FSInputFile
 
+# ================= 配置区 =================
 # 替换成你自己的 Telegram Bot Token
 BOT_TOKEN = "8806512438:"
+# 你想要的节点后缀名
+CUSTOM_SUFFIX = "| 线路定制：@"
+# ==========================================
 
 dp = Dispatcher()
 
 # 智能提取国家并改名的辅助函数
-def smart_rename_node(node_link, custom_suffix="| 线路定制：@YourName"):
+def smart_rename_node(node_link, custom_suffix):
     try:
         old_name = ""
         base_url = ""
@@ -42,7 +48,7 @@ def smart_rename_node(node_link, custom_suffix="| 线路定制：@YourName"):
         extracted_country = "🌍 优质节点" # 默认兜底名称
         
         for region in regions:
-            if region in old_name.upper():
+            if region.upper() in old_name.upper():
                 extracted_country = f" {region} "
                 break
                 
@@ -61,10 +67,9 @@ def smart_rename_node(node_link, custom_suffix="| 线路定制：@YourName"):
             return node_link
             
     except Exception as e:
-        print(f"改名出错: {e}")
-        return node_link # 出错时返回原链接以确保节点不丢失
+        return node_link # 出错时返回原链接，防止节点丢失
 
-# 辅助函数：抓取并解码订阅链接内容
+# 抓取并解码订阅链接内容
 async def fetch_and_decode_sub(url: str) -> list:
     async with aiohttp.ClientSession() as session:
         try:
@@ -91,56 +96,77 @@ async def fetch_and_decode_sub(url: str) -> list:
                         valid_nodes.append(line)
                 
                 return valid_nodes
-        except Exception as e:
-            print(f"抓取失败: {e}")
+        except Exception:
             return []
 
-# 处理 /start 命令
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
-    await message.answer("👋 发送给我一个节点订阅链接，我帮你提取前 5 条精选节点！")
+    await message.answer("👋 发送给我一个节点订阅链接，我帮你提取前 5 条预览，并生成完整节点的 txt 导入文件！")
 
-# 核心逻辑：拦截包含 http/https 链接的消息
 @dp.message(F.text.regexp(r'https?://[^\s]+'))
 async def handle_sub_link(message: types.Message):
     url = re.search(r'https?://[^\s]+', message.text).group(0)
     
     processing_msg = await message.reply("⏳ 正在下载并解析订阅包，请稍候...")
     
+    # 1. 获取所有节点
     nodes = await fetch_and_decode_sub(url)
     
     if not nodes:
         await processing_msg.edit_text("❌ 解析失败，请检查链接是否有效，或者该链接不支持通用 Base64 格式。")
         return
     
-    # 切片截取前 5 条
-    top_5_nodes = nodes[:5]
+    # 2. 将所有节点进行改名处理
+    renamed_all_nodes = [smart_rename_node(node, CUSTOM_SUFFIX) for node in nodes]
     
-    # --- 新增的改名逻辑开始 ---
-    renamed_nodes = []
-    for node in top_5_nodes:
-        # 您可以在此处修改 custom_suffix 参数，定制您专属的后缀名
-        new_link = smart_rename_node(node, custom_suffix="| 线路定制：@YourName")
-        renamed_nodes.append(new_link)
-    top_5_nodes = renamed_nodes
-    # --- 新增的改名逻辑结束 ---
+    # 3. 定义临时文件路径
+    file_path = f"my_sub_{message.from_user.id}.txt"
     
-    reply_text = f"✅ <b>成功提取前 {len(top_5_nodes)} 条节点：</b>\n\n"
-    
-    for i, node in enumerate(top_5_nodes, 1):
-        reply_text += f"<code>{node}</code>\n\n"
+    try:
+        # 4. 将【所有】改好名的节点写入 txt 文件
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(renamed_all_nodes))
         
-    reply_text += f"<i>(原订阅共包含 {len(nodes)} 条节点，已舍弃剩余节点)</i>"
-    
-    await processing_msg.edit_text(reply_text, parse_mode="HTML")
+        # 5. 智能拼装 Caption 文案，防止触发 Telegram 的 1024 字符限制
+        caption_text = f"✅ <b>节点预览：</b>\n\n"
+        shown_count = 0
+        
+        for node in renamed_all_nodes:
+            # 预判：如果加上这条节点会超过 900 字符 (留余量给底部提示)，就不再往下加了
+            if len(caption_text) + len(node) < 900 and shown_count < 5:
+                caption_text += f"<code>{node}</code>\n\n"
+                shown_count += 1
+            elif shown_count >= 5:
+                break  # 达到 5 条上限，停止
+            else:
+                break  # 达到长度上限，停止
+                
+        caption_text += f"<i>(原订阅共 {len(nodes)} 条节点，完整内容请查看本文档 👆)</i>"
+        
+        # 6. 发送带有预览文本的文件 (同一个气泡)
+        await message.reply_document(
+            FSInputFile(file_path, filename="my_sub.txt"), 
+            caption=caption_text,
+            parse_mode="HTML"
+        )
+        
+        # 7. 删掉原先“正在处理...”的过渡消息，保持屏幕整洁
+        await processing_msg.delete()
+        
+    except Exception as e:
+        await processing_msg.edit_text(f"⚠️ 生成或发送文件时出现问题: {e}")
+        
+    finally:
+        # 8. 安全清理临时文件
+        if os.path.exists(file_path):
+            os.remove(file_path)
 
-# 启动 Bot
 async def main():
     bot = Bot(
         token=BOT_TOKEN,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML)
     )
-    print("🚀 提取节点 Bot 已启动！")
+    print("🚀 纯净版文件生成 Bot 已启动！")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
