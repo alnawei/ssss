@@ -13,9 +13,13 @@ from aiogram.types import FSInputFile
 
 # ================= 配置区 =================
 # 替换成你自己的 Telegram Bot Token
-BOT_TOKEN = "8806512438:"
+BOT_TOKEN = "8806512438:AAE2NMT5HBhHYC9tBC6DS25AOHAuxrmNWjk"
 # 你想要的节点后缀名
 CUSTOM_SUFFIX = "| 线路定制：@"
+# ==========================================
+# 你的完美代理，绝不暴露主服务器 IP
+CF_WORKER_URL = "https://shrill-glade-689f.tek0024.workers.dev" 
+CF_WORKER_TOKEN = "dingzhi_666888" 
 # ==========================================
 
 dp = Dispatcher()
@@ -71,15 +75,21 @@ def smart_rename_node(node_link, custom_suffix):
 
 # 抓取并解码订阅链接内容
 async def fetch_and_decode_sub(url: str) -> list:
-    async with aiohttp.ClientSession() as session:
+    # 拼装交给 CF 的链接
+    safe_target_url = urllib.parse.quote(url, safe='')
+    proxy_url = f"{CF_WORKER_URL}/?url={safe_target_url}&token={CF_WORKER_TOKEN}"
+
+    connector = aiohttp.TCPConnector(limit_per_host=5)
+    async with aiohttp.ClientSession(connector=connector) as session:
         try:
-            headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}
-            async with session.get(url, headers=headers, timeout=10) as response:
+            # 去请求 Cloudflare
+            async with session.get(proxy_url, timeout=15) as response:
                 if response.status != 200:
                     return []
                 
+                # 读取返回的节点文本
                 raw_text = await response.text()
-                raw_text = raw_text.strip()
+                raw_text = raw_text[:500000].strip() 
                 
                 try:
                     padding = "=" * ((4 - len(raw_text) % 4) % 4)
@@ -96,7 +106,8 @@ async def fetch_and_decode_sub(url: str) -> list:
                         valid_nodes.append(line)
                 
                 return valid_nodes
-        except Exception:
+        except Exception as e:
+            print(f"代理抓取失败: {e}")
             return []
 
 @dp.message(CommandStart())
@@ -128,7 +139,7 @@ async def handle_sub_link(message: types.Message):
             f.write("\n".join(renamed_all_nodes))
         
         # 5. 智能拼装 Caption 文案，防止触发 Telegram 的 1024 字符限制
-        caption_text = f"✅ <b>节点预览：</b>\n\n"
+        caption_text = f"✅ <b>节点预览：（可直接点击复制单个节点导入）</b>\n\n"
         shown_count = 0
         
         for node in renamed_all_nodes:
