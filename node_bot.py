@@ -13,13 +13,13 @@ from aiogram.types import FSInputFile
 
 # ================= 配置区 =================
 # 替换成你自己的 Telegram Bot Token
-BOT_TOKEN = "8806512438:AAE2NMT5HBhHYC9tBC6DS25AOHAuxrmNWjk"
+BOT_TOKEN = "8806512438:"
 # 你想要的节点后缀名
 CUSTOM_SUFFIX = "| 线路定制：@"
 # ==========================================
 # 你的完美代理，绝不暴露主服务器 IP
-CF_WORKER_URL = "https://shrill-glade-689f.tek0024.workers.dev" 
-CF_WORKER_TOKEN = "dingzhi_666888" 
+CF_WORKER_URL = "https://shrill-glade-689f" 
+CF_WORKER_TOKEN = "din" 
 # ==========================================
 
 dp = Dispatcher()
