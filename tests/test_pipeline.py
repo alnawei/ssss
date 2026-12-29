@@ -1,0 +1,255 @@
+"""End-to-end pipeline and shared manual Bot handler regression tests."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+from config import AppConfig
+from node_bot import build_router
+from pipeline import SubscriptionPipeline
+from publisher import ChannelPublisher
+from storage import Storage
+from subscription_extractor import SubscriptionExtractor
+from subscription_service import SubscriptionService
+from tests.conftest import (
+    FakeFetcher,
+    FakeSentMessage,
+    make_ss_legacy,
+    make_ss_sip002,
+    make_ssr,
+    make_trojan,
+    make_vless,
+    make_vmess,
+)
+from worker_client import WorkerPermanentError, WorkerRetryableError
+
+
+async def test_pipeline_merges_multiple_subs_dedups_and_publishes_single_file(
+    test_config: AppConfig, storage: Storage
+):
+    sub1_raw = "\n".join(
+        [
+            make_vmess(ps="HK 01"),
+            make_ss_sip002(name="US 01"),
+        ]
+    )
+    sub1_b64 = base64.b64encode(sub1_raw.encode("utf-8")).decode("ascii")
+    sub2_raw = "\n".join(
+        [
+            make_ss_legacy(name="US Duplicate Legacy"),  # same fingerprint as sub1 SS
+            make_vless(name="JP 01"),
+            make_ssr(remarks="德国 01"),
+            make_trojan(name="新加坡 01"),
+        ]
+    )
+    fetcher = FakeFetcher(
+        {
+            "https://s1.example.com/sub?t=1": sub1_b64,
+            "https://s2.example.com/sub?t=2": sub2_raw,
+            "https://s3.example.com/sub?t=3": WorkerPermanentError("upstream 404"),
+        }
+    )
+    service = SubscriptionService(fetcher, custom_suffix=test_config.custom_suffix)
+
+    published = []
+
+    class FakeBot:
+        async def send_document(self, chat_id, document, caption, parse_mode):
+            published.append(
+                {
+                    "chat_id": chat_id,
+                    "filename": document.filename,
+                    "content": Path(document.path).read_text(encoding="utf-8"),
+                    "caption": caption,
+                    "parse_mode": parse_mode,
+                }
+            )
+            return FakeSentMessage(message_id=9001)
+
+    publisher = ChannelPublisher(FakeBot(), test_config.output_channel_id, test_config.temp_dir)
+    pipeline = SubscriptionPipeline(test_config, storage, service, publisher, poll_interval=0.1)
+
+    enq = await storage.enqueue_message_task(
+        channel_id=-1001,
+        channel_title="TestChannel",
+        message_id=77,
+        message_link="https://t.me/testch/77",
+        urls=[
+            "https://s1.example.com/sub?t=1",
+            "https://s2.example.com/sub?t=2",
+            "https://s3.example.com/sub?t=3",
+        ],
+    )
+    task = await storage.claim_next_task()
+    assert task is not None
+    status = await pipeline.process_one_task(task)
+    assert status == "succeeded"
+
+    assert len(published) == 1
+    pub = published[0]
+    assert pub["chat_id"] == test_config.output_channel_id
+    lines = [ln for ln in pub["content"].splitlines() if ln.strip()]
+    assert len(lines) == 5  # 6 raw nodes - 1 duplicate SS = 5
+    assert "原始订阅链接数：3" in pub["caption"]
+    assert "下载成功数：2" in pub["caption"]
+    assert "下载失败数：1" in pub["caption"]
+    assert "原始节点数量：6" in pub["caption"]
+    assert "重复节点数量：1" in pub["caption"]
+    assert "最终节点数量：5" in pub["caption"]
+    assert "s1.example.com" not in pub["caption"]
+
+    stored = await storage.get_task(enq.task_id)
+    assert stored is not None
+    assert stored.status == "succeeded"
+    assert stored.published_message_id == 9001
+    assert stored.node_count == 5
+
+
+async def test_pipeline_does_not_publish_when_all_subs_fail(
+    test_config: AppConfig, storage: Storage
+):
+    fetcher = FakeFetcher(
+        {
+            "https://bad1.example.com/sub": WorkerRetryableError("timeout"),
+            "https://bad2.example.com/sub": WorkerPermanentError("404"),
+        }
+    )
+    service = SubscriptionService(fetcher)
+    bot = MagicMock()
+    bot.send_document = AsyncMock()
+    bot.send_message = AsyncMock()
+
+    publisher = ChannelPublisher(bot, test_config.output_channel_id, test_config.temp_dir)
+    pipeline = SubscriptionPipeline(test_config, storage, service, publisher)
+
+    enq = await storage.enqueue_message_task(
+        channel_id=-1001,
+        channel_title="TestChannel",
+        message_id=88,
+        message_link="https://t.me/testch/88",
+        urls=["https://bad1.example.com/sub", "https://bad2.example.com/sub"],
+    )
+    claimed = await storage.claim_next_task()
+    status = await pipeline.process_one_task(claimed)
+    assert status == "retry"
+    bot.send_document.assert_not_called()
+
+    stored = await storage.get_task(enq.task_id)
+    assert stored is not None and stored.status == "retry"
+
+    # Permanent-only failure moves directly to failed without publishing
+    fetcher2 = FakeFetcher({"https://perm.example.com/sub": WorkerPermanentError("403")})
+    pipeline2 = SubscriptionPipeline(
+        AppConfig(**{**test_config.__dict__, "failure_notify_enabled": True, "failure_notify_chat_id": 12345}),
+        storage,
+        SubscriptionService(fetcher2),
+        ChannelPublisher(
+            bot,
+            test_config.output_channel_id,
+            test_config.temp_dir,
+            failure_notify_enabled=True,
+            failure_notify_chat_id=12345,
+        ),
+    )
+    await storage.enqueue_message_task(
+        channel_id=-1001,
+        channel_title="TestChannel",
+        message_id=89,
+        message_link="https://t.me/testch/89",
+        urls=["https://perm.example.com/sub"],
+    )
+    # Force-claim task 89 by bypassing retry delay via fresh DB status check
+    all_pending = [t for t in await storage.list_tasks("pending") if t.message_id == 89]
+    assert len(all_pending) == 1
+    status2 = await pipeline2.process_one_task(all_pending[0])
+    assert status2 == "failed"
+    bot.send_document.assert_not_called()
+    bot.send_message.assert_awaited_once()
+
+
+async def test_pipeline_respects_max_concurrent_jobs(test_config: AppConfig, storage: Storage):
+    active = 0
+    max_seen = 0
+
+    class SlowFetcher:
+        async def fetch_subscription(self, _url: str) -> str:
+            nonlocal active, max_seen
+            active += 1
+            max_seen = max(max_seen, active)
+            await asyncio.sleep(0.08)
+            active -= 1
+            return make_vless(host=f"{id(self)}.example.com", name="JP 01")
+
+    class FastBot:
+        def __init__(self) -> None:
+            self.n = 0
+
+        async def send_document(self, **_kwargs):
+            self.n += 1
+            return FakeSentMessage(message_id=self.n)
+
+    cfg = AppConfig(**{**test_config.__dict__, "max_concurrent_jobs": 2})
+    for i in range(5):
+        await storage.enqueue_message_task(
+            channel_id=-1001,
+            channel_title="TestChannel",
+            message_id=200 + i,
+            message_link=f"https://t.me/testch/{200 + i}",
+            urls=[f"https://sub{i}.example.com/sub"],
+        )
+
+    pipeline = SubscriptionPipeline(
+        cfg,
+        storage,
+        SubscriptionService(SlowFetcher()),
+        ChannelPublisher(FastBot(), cfg.output_channel_id, cfg.temp_dir),
+        poll_interval=0.05,
+    )
+    await pipeline.start()
+    try:
+        for _ in range(40):
+            stats = await storage.get_stats()
+            if stats["tasks_by_status"].get("succeeded", 0) == 5:
+                break
+            await asyncio.sleep(0.05)
+        assert (await storage.get_stats())["tasks_by_status"].get("succeeded", 0) == 5
+        assert max_seen <= 2
+    finally:
+        await pipeline.stop()
+
+
+async def test_manual_bot_router_reuses_subscription_service(test_config: AppConfig):
+    fetcher = FakeFetcher({"https://manual.example.com/sub": make_vmess(ps="HK 01")})
+    service = SubscriptionService(fetcher, custom_suffix=test_config.custom_suffix)
+    router = build_router(test_config, SubscriptionExtractor(), service)
+
+    # Second message handler is handle_sub_link
+    handler = router.message.handlers[1].callback
+
+    sent_docs = []
+    processing_msg = MagicMock()
+    processing_msg.edit_text = AsyncMock()
+    processing_msg.delete = AsyncMock()
+
+    fake_message = MagicMock()
+    fake_message.text = "请解析 https://manual.example.com/sub"
+    fake_message.caption = None
+    fake_message.entities = None
+    fake_message.caption_entities = None
+    fake_message.from_user = MagicMock(id=42)
+    fake_message.reply = AsyncMock(return_value=processing_msg)
+
+    async def capture_reply_document(document, caption, parse_mode):
+        sent_docs.append((Path(document.path).read_text(encoding="utf-8"), caption, parse_mode))
+
+    fake_message.reply_document = AsyncMock(side_effect=capture_reply_document)
+
+    await handler(fake_message)
+    assert fetcher.calls == ["https://manual.example.com/sub"]
+    assert len(sent_docs) == 1
+    assert "香港" in sent_docs[0][1] or "vmess://" in sent_docs[0][0]
+    assert sent_docs[0][2] == "HTML"
+    processing_msg.delete.assert_awaited_once()

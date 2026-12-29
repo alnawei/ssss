@@ -1,0 +1,43 @@
+# Secrets and local environment
+.env
+.env.local
+.env.*.local
+
+# Telethon session files (never commit!)
+*.session
+*.session-*
+data/*.session
+data/*.session-*
+
+# Runtime data and SQLite databases
+data/*.db
+data/*.db-*
+data/*.sqlite
+data/*.sqlite-*
+data/tmp/
+
+# Logs
+logs/*.log
+logs/*.log.*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Node / Cloudflare Wrangler
+node_modules/
+.wrangler/
+.dev.vars

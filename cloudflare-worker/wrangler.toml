@@ -1,0 +1,22 @@
+name = "ssss-subscription-proxy"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# 默认开启严格域名白名单，防止 Worker 成为开放代理及规避 DNS 重绑定 SSRF 风险。
+# 请填入允许访问的订阅域名，逗号分隔；支持精确匹配（sub.example.com）与后缀匹配（.example.com）。
+REQUIRE_DOMAIN_WHITELIST = "true"
+ALLOWED_DOMAINS = ""
+
+# 最大重定向跳数（每跳都会重新校验协议、IP 和白名单）
+MAX_REDIRECTS = "5"
+
+# 上游请求超时时间（毫秒）
+UPSTREAM_TIMEOUT_MS = "15000"
+
+# 上游响应体最大字节数（默认 5 MiB，流式截断）
+MAX_RESPONSE_BYTES = "5242880"
+
+# 注意：不要将 WORKER_TOKEN 写在此文件中！
+# 请执行以下命令通过 Cloudflare Secret 安全注入：
+#   npx wrangler secret put WORKER_TOKEN
