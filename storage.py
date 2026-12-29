@@ -11,11 +11,11 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -86,6 +86,19 @@ CREATE TABLE IF NOT EXISTS processed_nodes (
     FOREIGN KEY(task_id) REFERENCES subscription_tasks(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS task_publications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('succeeded', 'failed')),
+    published_message_id INTEGER,
+    error_reason TEXT,
+    updated_at TEXT NOT NULL,
+    UNIQUE(task_id, profile_id),
+    FOREIGN KEY(task_id) REFERENCES subscription_tasks(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_status_next_retry
     ON subscription_tasks(status, next_retry_at, message_id, id);
 
@@ -94,6 +107,9 @@ CREATE INDEX IF NOT EXISTS idx_source_messages_status
 
 CREATE INDEX IF NOT EXISTS idx_processed_nodes_fingerprint
     ON processed_nodes(fingerprint);
+
+CREATE INDEX IF NOT EXISTS idx_task_publications_task
+    ON task_publications(task_id, status);
 """
 
 
@@ -113,6 +129,18 @@ def _format_iso(dt: Optional[datetime]) -> Optional[str]:
 class EnqueueResult:
     created: bool
     task_id: Optional[int]
+
+
+@dataclass(frozen=True)
+class TaskPublication:
+    id: int
+    task_id: int
+    profile_id: str
+    channel_id: str
+    status: str
+    published_message_id: Optional[int]
+    error_reason: Optional[str]
+    updated_at: str
 
 
 @dataclass(frozen=True)
@@ -207,9 +235,9 @@ class Storage:
             try:
                 conn.executescript(_SCHEMA_SQL)
                 now_str = _format_iso(_utc_now())
-                conn.execute(
+                conn.executemany(
                     "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                    (SCHEMA_VERSION, now_str),
+                    [(ver, now_str) for ver in range(1, SCHEMA_VERSION + 1)],
                 )
                 # Note: executescript implicitly commits in Python sqlite3, so re-assert commit state safely.
                 if conn.in_transaction:
@@ -847,3 +875,106 @@ class Storage:
 
     async def get_stats(self) -> Dict[str, Any]:
         return await asyncio.to_thread(self._get_stats_sync)
+
+    def _record_task_publication_sync(
+        self,
+        *,
+        task_id: int,
+        profile_id: str,
+        channel_id: str,
+        status: str,
+        published_message_id: Optional[int],
+        error_reason: Optional[str],
+    ) -> None:
+        now_str = _format_iso(_utc_now())
+        safe_reason = (error_reason or "")[:1000] if error_reason else None
+        with self._lock:
+            conn = self._require_conn()
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO task_publications (
+                        task_id, profile_id, channel_id, status,
+                        published_message_id, error_reason, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(task_id, profile_id) DO UPDATE SET
+                        channel_id = excluded.channel_id,
+                        status = excluded.status,
+                        published_message_id = COALESCE(
+                            excluded.published_message_id,
+                            task_publications.published_message_id
+                        ),
+                        error_reason = excluded.error_reason,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        task_id,
+                        profile_id,
+                        str(channel_id),
+                        status,
+                        published_message_id,
+                        safe_reason,
+                        now_str,
+                    ),
+                )
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+
+    async def record_task_publication(
+        self,
+        *,
+        task_id: int,
+        profile_id: str,
+        channel_id: Any,
+        status: str,
+        published_message_id: Optional[int] = None,
+        error_reason: Optional[str] = None,
+    ) -> None:
+        await asyncio.to_thread(
+            self._record_task_publication_sync,
+            task_id=task_id,
+            profile_id=profile_id,
+            channel_id=str(channel_id),
+            status=status,
+            published_message_id=published_message_id,
+            error_reason=error_reason,
+        )
+
+    def _get_task_publications_sync(self, task_id: int) -> List[TaskPublication]:
+        with self._lock:
+            conn = self._require_conn()
+            rows = conn.execute(
+                "SELECT * FROM task_publications WHERE task_id = ? ORDER BY profile_id ASC",
+                (task_id,),
+            ).fetchall()
+            return [
+                TaskPublication(
+                    id=int(r["id"]),
+                    task_id=int(r["task_id"]),
+                    profile_id=str(r["profile_id"]),
+                    channel_id=str(r["channel_id"]),
+                    status=str(r["status"]),
+                    published_message_id=r["published_message_id"],
+                    error_reason=r["error_reason"],
+                    updated_at=str(r["updated_at"]),
+                )
+                for r in rows
+            ]
+
+    async def get_task_publications(self, task_id: int) -> List[TaskPublication]:
+        return await asyncio.to_thread(self._get_task_publications_sync, task_id)
+
+    def _get_succeeded_profile_ids_sync(self, task_id: int) -> Set[str]:
+        with self._lock:
+            conn = self._require_conn()
+            rows = conn.execute(
+                "SELECT profile_id FROM task_publications WHERE task_id = ? AND status = 'succeeded'",
+                (task_id,),
+            ).fetchall()
+            return {str(r["profile_id"]) for r in rows}
+
+    async def get_succeeded_profile_ids(self, task_id: int) -> Set[str]:
+        return await asyncio.to_thread(self._get_succeeded_profile_ids_sync, task_id)

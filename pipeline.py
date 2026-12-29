@@ -10,8 +10,6 @@ from config import AppConfig
 from publisher import (
     ChannelPublisher,
     EmptySubscriptionError,
-    PublishPermanentError,
-    PublishRetryableError,
 )
 from storage import Storage, SubscriptionTask
 from subscription_service import SubscriptionService
@@ -147,8 +145,13 @@ class SubscriptionPipeline:
                     await self.publisher.send_failure_notification(task, reason)
                 return status
 
+            already_done = await self.storage.get_succeeded_profile_ids(task.id)
             try:
-                published_message_id = await self.publisher.publish_result(task, result)
+                outcome = await self.publisher.publish_to_profiles(
+                    task,
+                    result,
+                    skip_profile_ids=sorted(already_done),
+                )
             except EmptySubscriptionError as exc:
                 status = await self.storage.mark_task_retry_or_failed(
                     task.id,
@@ -161,32 +164,44 @@ class SubscriptionPipeline:
                 if status == "failed":
                     await self.publisher.send_failure_notification(task, str(exc))
                 return status
-            except PublishPermanentError as exc:
+
+            for pub in outcome.results:
+                await self.storage.record_task_publication(
+                    task_id=task.id,
+                    profile_id=pub.profile_id,
+                    channel_id=pub.channel_id,
+                    status="succeeded" if pub.succeeded else "failed",
+                    published_message_id=pub.published_message_id,
+                    error_reason=pub.error_reason,
+                )
+
+            if not outcome.all_succeeded:
+                reason = outcome.error_summary or "部分发布版本发送失败"
                 status = await self.storage.mark_task_retry_or_failed(
                     task.id,
-                    str(exc),
-                    retryable=False,
+                    reason,
+                    retryable=outcome.any_retryable,
                     base_delay=self.config.retry_base_delay,
                     max_delay=self.config.retry_max_delay,
                     partial_stats=partial_stats,
                 )
-                logger.error("任务发布永久失败: task_id=%s reason=%s", task.id, exc)
-                if status == "failed":
-                    await self.publisher.send_failure_notification(task, str(exc))
-                return status
-            except PublishRetryableError as exc:
-                status = await self.storage.mark_task_retry_or_failed(
+                logger.warning(
+                    "任务部分或全部版本发布失败: task_id=%s -> status=%s reason=%s",
                     task.id,
-                    str(exc),
-                    retryable=True,
-                    base_delay=self.config.retry_base_delay,
-                    max_delay=self.config.retry_max_delay,
-                    partial_stats=partial_stats,
+                    status,
+                    reason,
                 )
-                logger.warning("任务发布临时失败: task_id=%s -> status=%s reason=%s", task.id, status, exc)
                 if status == "failed":
-                    await self.publisher.send_failure_notification(task, str(exc))
+                    await self.publisher.send_failure_notification(task, reason)
                 return status
+
+            first_msg_id = outcome.first_published_message_id
+            if first_msg_id is None and already_done:
+                existing_pubs = await self.storage.get_task_publications(task.id)
+                for pub in existing_pubs:
+                    if pub.status == "succeeded" and pub.published_message_id is not None:
+                        first_msg_id = pub.published_message_id
+                        break
 
             await self.storage.mark_task_succeeded(
                 task.id,
@@ -197,15 +212,17 @@ class SubscriptionPipeline:
                 node_count=result.final_node_count,
                 protocol_counts=result.protocol_counts,
                 node_records=result.node_records,
-                published_message_id=published_message_id,
+                published_message_id=first_msg_id,
             )
             logger.info(
-                "任务处理成功: task_id=%s nodes=%d (raw=%d dup=%d) published_msg_id=%s",
+                "任务处理成功: task_id=%s nodes=%d (raw=%d dup=%d) profiles_sent=%d skipped=%d first_msg_id=%s",
                 task.id,
                 result.final_node_count,
                 result.raw_node_count,
                 result.duplicate_node_count,
-                published_message_id,
+                len(outcome.results),
+                len(outcome.skipped_profile_ids),
+                first_msg_id,
             )
             return "succeeded"
         except asyncio.CancelledError:

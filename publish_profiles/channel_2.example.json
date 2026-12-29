@@ -1,0 +1,26 @@
+{
+  "id": "channel_2",
+  "name": "版本2 - 频道2",
+  "enabled": true,
+  "channel_id": -1002222222222,
+  "filename_prefix": "nodes_v2",
+  "caption_title": "「频道2｜高速节点推送」",
+  "include_stats": true,
+  "caption_header": "这里是版本2专属说明文案，方便与版本1区分管理。",
+  "caption_footer": "更多线路与反馈请点击下方按钮。",
+  "caption_template": "",
+  "buttons": [
+    [
+      {
+        "text": "🚀 前往频道 2",
+        "url": "https://t.me/your_channel_2"
+      }
+    ],
+    [
+      {
+        "text": "🛠 客户端下载",
+        "url": "https://example.com/clients-2"
+      }
+    ]
+  ]
+}

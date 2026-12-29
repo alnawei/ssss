@@ -276,3 +276,85 @@ async def test_application_selects_monitor_mode_and_initializes_fatal_error(test
         assert telethon_app.monitor.on_fatal_error == telethon_app._handle_fatal_error
     finally:
         await telethon_app.bot.session.close()
+
+
+async def test_pipeline_partial_profile_failure_retries_only_failed_channel(
+    test_config: AppConfig, storage: Storage, monkeypatch
+):
+    from aiogram.exceptions import TelegramNetworkError
+    from publish_profiles import PublishButton, PublishProfile
+
+    async def fast_sleep(_sec):
+        return None
+
+    monkeypatch.setattr("publisher.asyncio.sleep", fast_sleep)
+
+    profiles = [
+        PublishProfile(
+            id="channel_1",
+            name="版本1",
+            channel_id=-100101,
+            filename_prefix="nodes_v1",
+            buttons=((PublishButton("去1", "https://t.me/c1"),),),
+        ),
+        PublishProfile(
+            id="channel_2",
+            name="版本2",
+            channel_id=-100102,
+            filename_prefix="nodes_v2",
+            buttons=((PublishButton("去2", "https://t.me/c2"),),),
+        ),
+        PublishProfile(
+            id="channel_3",
+            name="版本3",
+            channel_id=-100103,
+            filename_prefix="nodes_v3",
+            buttons=((PublishButton("去3", "https://t.me/c3"),),),
+        ),
+    ]
+
+    deliveries = {-100101: 0, -100102: 0, -100103: 0}
+    fail_ch3 = {"enabled": True}
+
+    class FlakyMultiBot:
+        async def send_document(self, chat_id, document, caption, parse_mode, reply_markup=None):
+            if chat_id == -100103 and fail_ch3["enabled"]:
+                raise TelegramNetworkError(method=MagicMock(), message="Temporary outage")
+            deliveries[chat_id] += 1
+            return FakeSentMessage(message_id=500 + deliveries[chat_id] + abs(chat_id) % 10)
+
+    fetcher = FakeFetcher({"https://multi.example.com/sub": make_vmess(ps="HK 01")})
+    service = SubscriptionService(fetcher, custom_suffix=test_config.custom_suffix)
+    publisher = ChannelPublisher(
+        FlakyMultiBot(),
+        temp_dir=test_config.temp_dir,
+        profiles=profiles,
+        max_send_retries=1,
+    )
+    pipeline = SubscriptionPipeline(test_config, storage, service, publisher)
+
+    enq = await storage.enqueue_message_task(
+        channel_id=-1001,
+        channel_title="Src",
+        message_id=301,
+        message_link="https://t.me/src/301",
+        urls=["https://multi.example.com/sub"],
+    )
+    t1 = await storage.claim_next_task()
+    status1 = await pipeline.process_one_task(t1)
+    assert status1 == "retry"
+    assert deliveries == {-100101: 1, -100102: 1, -100103: 0}
+    assert await storage.get_succeeded_profile_ids(enq.task_id) == {"channel_1", "channel_2"}
+
+    # Recover channel_3 and retry task; channel_1 and channel_2 MUST NOT receive duplicates
+    fail_ch3["enabled"] = False
+    t2 = await storage.get_task(enq.task_id)
+    assert t2 is not None
+    status2 = await pipeline.process_one_task(t2)
+    assert status2 == "succeeded"
+    assert deliveries == {-100101: 1, -100102: 1, -100103: 1}
+    assert await storage.get_succeeded_profile_ids(enq.task_id) == {
+        "channel_1",
+        "channel_2",
+        "channel_3",
+    }

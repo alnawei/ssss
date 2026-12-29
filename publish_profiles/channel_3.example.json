@@ -1,0 +1,24 @@
+{
+  "id": "channel_3",
+  "name": "版本3 - 频道3",
+  "enabled": true,
+  "channel_id": -1003333333333,
+  "filename_prefix": "nodes_v3",
+  "caption_title": "「频道3｜备用节点更新」",
+  "include_stats": true,
+  "caption_header": "这里是版本3专属说明文案（备用频道）。",
+  "caption_footer": "如链接失效，请通过下方按钮获取最新通知。",
+  "caption_template": "",
+  "buttons": [
+    [
+      {
+        "text": "🔔 关注备用频道 3",
+        "url": "https://t.me/your_channel_3"
+      },
+      {
+        "text": "❓ 常见问题",
+        "url": "https://example.com/faq-3"
+      }
+    ]
+  ]
+}

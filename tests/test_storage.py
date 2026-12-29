@@ -182,3 +182,102 @@ async def test_processed_nodes_and_stats(storage: Storage):
     assert stats["tasks_by_status"]["succeeded"] == 1
     assert stats["processed_node_records"] == 2
     assert stats["distinct_node_fingerprints"] == 2
+
+
+async def test_v1_database_upgrades_to_v2_task_publications(tmp_path: Path):
+    db_path = tmp_path / "v1_legacy.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+        INSERT INTO schema_migrations VALUES (1, '2026-12-28T00:00:00+00:00');
+        CREATE TABLE channel_cursors (
+            channel_id INTEGER PRIMARY KEY,
+            channel_title TEXT NOT NULL DEFAULT '',
+            channel_username TEXT NOT NULL DEFAULT '',
+            last_scanned_message_id INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE source_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            channel_id INTEGER NOT NULL,
+            channel_title TEXT NOT NULL DEFAULT '',
+            message_id INTEGER NOT NULL,
+            message_date TEXT,
+            message_link TEXT NOT NULL DEFAULT '',
+            discovered_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            source_type TEXT NOT NULL DEFAULT 'realtime',
+            updated_at TEXT NOT NULL,
+            UNIQUE(channel_id, message_id)
+        );
+        CREATE TABLE subscription_tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            channel_id INTEGER NOT NULL,
+            channel_title TEXT NOT NULL DEFAULT '',
+            message_id INTEGER NOT NULL,
+            message_link TEXT NOT NULL DEFAULT '',
+            urls_json TEXT NOT NULL,
+            raw_url_count INTEGER NOT NULL DEFAULT 0,
+            success_url_count INTEGER NOT NULL DEFAULT 0,
+            failed_url_count INTEGER NOT NULL DEFAULT 0,
+            raw_node_count INTEGER NOT NULL DEFAULT 0,
+            duplicate_node_count INTEGER NOT NULL DEFAULT 0,
+            node_count INTEGER NOT NULL DEFAULT 0,
+            protocol_counts_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'pending',
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            max_retries INTEGER NOT NULL DEFAULT 3,
+            next_retry_at TEXT,
+            published_message_id INTEGER,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            completed_at TEXT,
+            updated_at TEXT NOT NULL,
+            error_reason TEXT,
+            UNIQUE(channel_id, message_id)
+        );
+        CREATE TABLE processed_nodes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id INTEGER NOT NULL,
+            fingerprint TEXT NOT NULL,
+            protocol TEXT NOT NULL,
+            region_label TEXT NOT NULL DEFAULT '',
+            first_seen_at TEXT NOT NULL,
+            UNIQUE(task_id, fingerprint)
+        );
+        """
+    )
+    conn.close()
+
+    upgraded = Storage(str(db_path))
+    await upgraded.init()
+    try:
+        enq = await upgraded.enqueue_message_task(
+            channel_id=-1001,
+            channel_title="CH1",
+            message_id=9,
+            message_link="https://t.me/ch1/9",
+            urls=["https://sub.example.com/9"],
+        )
+        await upgraded.record_task_publication(
+            task_id=enq.task_id,
+            profile_id="channel_1",
+            channel_id=-100101,
+            status="succeeded",
+            published_message_id=101,
+        )
+        await upgraded.record_task_publication(
+            task_id=enq.task_id,
+            profile_id="channel_3",
+            channel_id=-100103,
+            status="failed",
+            error_reason="timeout",
+        )
+        assert await upgraded.get_succeeded_profile_ids(enq.task_id) == {"channel_1"}
+        pubs = await upgraded.get_task_publications(enq.task_id)
+        assert len(pubs) == 2
+        assert pubs[0].profile_id == "channel_1" and pubs[0].published_message_id == 101
+        assert pubs[1].profile_id == "channel_3" and pubs[1].error_reason == "timeout"
+    finally:
+        await upgraded.close()

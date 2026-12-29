@@ -1,0 +1,30 @@
+{
+  "id": "channel_1",
+  "name": "版本1 - 频道1",
+  "enabled": true,
+  "channel_id": -1001111111111,
+  "filename_prefix": "nodes_v1",
+  "caption_title": "「频道1｜自动订阅更新」",
+  "include_stats": true,
+  "caption_header": "这里是版本1专属说明文案，可根据需要修改。",
+  "caption_footer": "提示：节点内容与版本2/版本3一致，仅文案、按钮与目标频道不同。",
+  "caption_template": "",
+  "buttons": [
+    [
+      {
+        "text": "📢 加入频道 1",
+        "url": "https://t.me/your_channel_1"
+      },
+      {
+        "text": "📖 使用教程 1",
+        "url": "https://example.com/guide-1"
+      }
+    ],
+    [
+      {
+        "text": "💬 联系管理 1",
+        "url": "https://t.me/your_admin_1"
+      }
+    ]
+  ]
+}

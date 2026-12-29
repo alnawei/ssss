@@ -129,10 +129,14 @@ class Application:
             self.dp.include_router(
                 build_router(config, self.extractor, self.subscription_service)
             )
+        publish_profiles = (
+            config.load_publish_profiles() if config.enable_channel_monitor else ()
+        )
         self.publisher = ChannelPublisher(
             bot=self.bot,
             output_channel_id=config.output_channel_id or "",
             temp_dir=config.temp_dir,
+            profiles=publish_profiles or None,
             max_send_retries=max(1, config.max_retries),
             failure_notify_enabled=config.failure_notify_enabled,
             failure_notify_chat_id=config.failure_notify_chat_id,
@@ -174,6 +178,16 @@ class Application:
         await self.storage.init()
         await self.worker_client.start()
         if self.config.enable_channel_monitor:
+            for p in self.publisher.profiles:
+                btn_count = sum(len(row) for row in p.buttons)
+                logger.info(
+                    "已加载发布版本: id=%s name=%s channel=%s prefix=%s buttons=%d",
+                    p.id,
+                    p.name,
+                    p.channel_id,
+                    p.filename_prefix,
+                    btn_count,
+                )
             await self.pipeline.start()
             assert self.monitor is not None
             await self.monitor.start()

@@ -1,0 +1,241 @@
+"""Tests for publish_profiles loader, validator, inline keyboard builder, and custom captions."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from config import AppConfig, ConfigError
+from publish_profiles import (
+    PublishButton,
+    PublishProfile,
+    build_inline_keyboard,
+    load_publish_profiles,
+)
+from publisher import TELEGRAM_CAPTION_LIMIT, build_channel_caption, build_filename
+from subscription_service import SubscriptionProcessResult
+from tests.conftest import utc_ts
+
+
+def _write_json(path: Path, payload: object) -> None:
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _sample_result() -> SubscriptionProcessResult:
+    return SubscriptionProcessResult(
+        total_urls=2,
+        success_urls=2,
+        failed_urls=0,
+        raw_node_count=6,
+        duplicate_node_count=1,
+        final_node_count=5,
+        protocol_counts={"vmess": 1, "vless": 2, "ss": 1, "ssr": 0, "trojan": 1},
+        renamed_nodes=[f"vless://u{i}@example.com:443#n{i}" for i in range(5)],
+    )
+
+
+def test_load_three_profiles_ignores_example_and_disabled(tmp_path: Path):
+    _write_json(
+        tmp_path / "channel_1.example.json",
+        {"id": "ex", "channel_id": -1001, "buttons": []},
+    )
+    _write_json(
+        tmp_path / "channel_1.json",
+        {
+            "id": "channel_1",
+            "name": "版本1",
+            "channel_id": -1001001,
+            "filename_prefix": "nodes_v1",
+            "caption_title": "标题1",
+            "caption_header": "头部1",
+            "caption_footer": "底部1",
+            "buttons": [
+                [
+                    {"text": "按钮1A", "url": "https://t.me/ch1"},
+                    {"text": "按钮1B", "url": "https://example.com/1"},
+                ],
+                [{"text": "按钮1C", "url": "tg://resolve?domain=admin1"}],
+            ],
+        },
+    )
+    _write_json(
+        tmp_path / "channel_2.json",
+        {
+            "id": "channel_2",
+            "name": "版本2",
+            "channel_id": "@channel_two",
+            "filename_prefix": "nodes_v2",
+            # 1D array form => 1 button per row
+            "buttons": [
+                {"text": "按钮2A", "url": "https://t.me/ch2"},
+                {"text": "按钮2B", "url": "https://example.com/2"},
+            ],
+        },
+    )
+    _write_json(
+        tmp_path / "channel_3.json",
+        {
+            "id": "channel_3",
+            "name": "版本3",
+            "enabled": False,
+            "channel_id": -1001003,
+        },
+    )
+
+    profiles = load_publish_profiles(str(tmp_path))
+    assert [p.id for p in profiles] == ["channel_1", "channel_2"]
+    assert profiles[0].channel_id == -1001001
+    assert profiles[1].channel_id == "@channel_two"
+
+    kb1 = build_inline_keyboard(profiles[0].buttons)
+    assert kb1 is not None
+    assert [len(row) for row in kb1.inline_keyboard] == [2, 1]
+    assert kb1.inline_keyboard[0][0].text == "按钮1A"
+    assert kb1.inline_keyboard[1][0].url == "tg://resolve?domain=admin1"
+
+    kb2 = build_inline_keyboard(profiles[1].buttons)
+    assert kb2 is not None
+    assert [len(row) for row in kb2.inline_keyboard] == [1, 1]
+    assert build_inline_keyboard(()) is None
+
+
+def test_fallback_to_env_channel_when_no_json_profiles(tmp_path: Path):
+    _write_json(tmp_path / "channel_1.example.json", {"id": "example", "channel_id": -1001})
+    profiles = load_publish_profiles(str(tmp_path), fallback_channel_id=-100999)
+    assert len(profiles) == 1
+    assert profiles[0].id == "default"
+    assert profiles[0].channel_id == -100999
+
+    assert load_publish_profiles(str(tmp_path / "missing")) == ()
+
+
+def test_validation_rejects_invalid_profiles(tmp_path: Path):
+    # Broken JSON
+    bad_json = tmp_path / "broken.json"
+    bad_json.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_publish_profiles(str(tmp_path))
+    bad_json.unlink()
+
+    # Duplicate ID
+    _write_json(tmp_path / "a.json", {"id": "dup", "channel_id": -1001})
+    _write_json(tmp_path / "b.json", {"id": "dup", "channel_id": -1002})
+    with pytest.raises(ConfigError):
+        load_publish_profiles(str(tmp_path))
+    (tmp_path / "b.json").unlink()
+
+    # Invalid button URL scheme
+    _write_json(
+        tmp_path / "a.json",
+        {
+            "id": "a",
+            "channel_id": -1001,
+            "buttons": [[{"text": "bad", "url": "javascript:alert(1)"}]],
+        },
+    )
+    with pytest.raises(ConfigError):
+        load_publish_profiles(str(tmp_path))
+
+    # Empty button text
+    _write_json(
+        tmp_path / "a.json",
+        {
+            "id": "a",
+            "channel_id": -1001,
+            "buttons": [[{"text": "  ", "url": "https://example.com"}]],
+        },
+    )
+    with pytest.raises(ConfigError):
+        load_publish_profiles(str(tmp_path))
+
+    # All disabled
+    _write_json(tmp_path / "a.json", {"id": "a", "enabled": False, "channel_id": -1001})
+    with pytest.raises(ConfigError):
+        load_publish_profiles(str(tmp_path))
+
+
+def test_config_allows_missing_output_channel_id_when_profiles_exist(tmp_path: Path):
+    _write_json(
+        tmp_path / "channel_1.json",
+        {"id": "channel_1", "channel_id": -1001001},
+    )
+    cfg = AppConfig(
+        bot_token="123456:TEST_TOKEN",
+        monitor_mode="web",
+        source_channels=("@public_ch",),
+        output_channel_id=None,
+        publish_profiles_dir=str(tmp_path),
+        cf_worker_url="https://worker.example.workers.dev",
+        cf_worker_secret="secret",
+        enable_channel_monitor=True,
+    )
+    cfg.validate_for_runtime()
+    loaded = cfg.load_publish_profiles()
+    assert len(loaded) == 1
+    assert loaded[0].channel_id == -1001001
+
+
+def test_custom_filename_caption_sections_template_and_html_escape():
+    assert build_filename("Source CH", -1001, 42, filename_prefix="nodes_v2") == "nodes_v2_Source_CH_42.txt"
+
+    result = _sample_result()
+    profile_sections = PublishProfile(
+        id="channel_1",
+        name="版本1",
+        channel_id=-1001,
+        caption_title="版本1 <标题&A>",
+        include_stats=False,
+        caption_header="头部说明 <ok>",
+        caption_footer="底部说明 & 提示",
+    )
+    caption = build_channel_caption(
+        channel_title="来源<频道>",
+        message_link="https://t.me/src/1",
+        result=result,
+        processed_at=utc_ts(),
+        profile=profile_sections,
+    )
+    assert "<b>版本1 &lt;标题&amp;A&gt;</b>" in caption
+    assert "头部说明 &lt;ok&gt;" in caption
+    assert "底部说明 &amp; 提示" in caption
+    assert "VMess 数量" not in caption
+
+    # Template mode escapes both static text and placeholder values and respects 1024-char limit
+    profile_tpl = PublishProfile(
+        id="channel_2",
+        name="版本2",
+        channel_id=-1002,
+        caption_template="[{profile_id}] {profile_name} <b>raw</b> 来源:{channel_title} 节点:{final_node_count} VLESS:{vless} 备注:{unknown_key}",
+    )
+    tpl_caption = build_channel_caption(
+        channel_title="CH<X&Y>" * 250,
+        message_link="https://t.me/src/1",
+        result=result,
+        processed_at=utc_ts(),
+        profile=profile_tpl,
+    )
+    assert len(tpl_caption) <= TELEGRAM_CAPTION_LIMIT
+    assert "[channel_2] 版本2" in tpl_caption
+    assert "&lt;b&gt;raw&lt;/b&gt;" in tpl_caption
+    assert "节点:5" in tpl_caption
+    assert "VLESS:2" in tpl_caption
+    assert "{unknown_key}" in tpl_caption
+
+
+def test_checked_in_example_templates_are_valid():
+    examples_dir = Path("publish_profiles")
+    for idx in (1, 2, 3):
+        path = examples_dir / f"channel_{idx}.example.json"
+        assert path.exists()
+    # Validate by loading copies in a temp dir logic via parser check
+    from publish_profiles import _parse_profile_file
+
+    ids = set()
+    for idx in (1, 2, 3):
+        prof = _parse_profile_file(examples_dir / f"channel_{idx}.example.json")
+        assert prof.id == f"channel_{idx}"
+        assert prof.id not in ids
+        ids.add(prof.id)
+        assert build_inline_keyboard(prof.buttons) is not None

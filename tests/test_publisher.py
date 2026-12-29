@@ -179,3 +179,75 @@ async def test_floodwait_and_network_retry_and_permanent_error(tmp_path: Path, m
     pub_perm = ChannelPublisher(ForbiddenBot(), -100999, str(tmp_path / "tmp"), max_send_retries=3)
     with pytest.raises(PublishPermanentError):
         await pub_perm.publish_result(_make_task(), _make_result(1))
+
+
+async def test_publish_to_three_profiles_same_txt_distinct_meta_and_buttons(tmp_path: Path):
+    from publish_profiles import PublishButton, PublishProfile
+
+    profiles = [
+        PublishProfile(
+            id="channel_1",
+            name="版本1",
+            channel_id=-100101,
+            filename_prefix="nodes_v1",
+            caption_title="标题一",
+            caption_footer="底部文案一",
+            buttons=((PublishButton("按钮1", "https://t.me/ch_one"),),),
+        ),
+        PublishProfile(
+            id="channel_2",
+            name="版本2",
+            channel_id=-100102,
+            filename_prefix="nodes_v2",
+            caption_title="标题二",
+            caption_footer="底部文案二",
+            buttons=((PublishButton("按钮2A", "https://t.me/ch_two"), PublishButton("按钮2B", "https://example.com/2")),),
+        ),
+        PublishProfile(
+            id="channel_3",
+            name="版本3",
+            channel_id=-100103,
+            filename_prefix="nodes_v3",
+            caption_title="标题三",
+            caption_footer="底部文案三",
+            buttons=((PublishButton("按钮3", "https://example.com/3"),),),
+        ),
+    ]
+
+    sent_records = []
+
+    class RecordingBot:
+        async def send_document(self, chat_id, document, caption, parse_mode, reply_markup=None):
+            sent_records.append(
+                {
+                    "chat_id": chat_id,
+                    "filename": document.filename,
+                    "content": Path(document.path).read_text(encoding="utf-8"),
+                    "caption": caption,
+                    "parse_mode": parse_mode,
+                    "reply_markup": reply_markup,
+                }
+            )
+            return FakeSentMessage(message_id=len(sent_records) + 200)
+
+    tmp_dir = tmp_path / "multi_tmp"
+    pub = ChannelPublisher(RecordingBot(), temp_dir=str(tmp_dir), profiles=profiles)
+    outcome = await pub.publish_to_profiles(_make_task(title="Src"), _make_result(3))
+
+    assert outcome.all_succeeded is True
+    assert len(outcome.results) == 3
+    assert [r["chat_id"] for r in sent_records] == [-100101, -100102, -100103]
+    assert [r["filename"] for r in sent_records] == [
+        "nodes_v1_Src_42.txt",
+        "nodes_v2_Src_42.txt",
+        "nodes_v3_Src_42.txt",
+    ]
+    # Identical TXT payload across all 3 versions
+    assert len({r["content"] for r in sent_records}) == 1
+    assert "标题一" in sent_records[0]["caption"] and "底部文案一" in sent_records[0]["caption"]
+    assert "标题二" in sent_records[1]["caption"] and "底部文案二" in sent_records[1]["caption"]
+    assert "标题三" in sent_records[2]["caption"] and "底部文案三" in sent_records[2]["caption"]
+    assert sent_records[0]["reply_markup"].inline_keyboard[0][0].text == "按钮1"
+    assert len(sent_records[1]["reply_markup"].inline_keyboard[0]) == 2
+    assert sent_records[2]["reply_markup"].inline_keyboard[0][0].url == "https://example.com/3"
+    assert list(tmp_dir.iterdir()) == []

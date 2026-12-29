@@ -86,6 +86,7 @@ class AppConfig:
     # Source / output channels
     source_channels: Tuple[str, ...] = ()
     output_channel_id: Optional[ChatTarget] = None
+    publish_profiles_dir: str = "./publish_profiles"
 
     # Cloudflare Worker
     cf_worker_url: str = ""
@@ -178,6 +179,10 @@ class AppConfig:
             output_channel_id=parse_chat_id(
                 os.getenv("OUTPUT_CHANNEL_ID"), name="OUTPUT_CHANNEL_ID"
             ),
+            publish_profiles_dir=os.getenv(
+                "PUBLISH_PROFILES_DIR", "./publish_profiles"
+            ).strip()
+            or "./publish_profiles",
             cf_worker_url=os.getenv("CF_WORKER_URL", "").strip().rstrip("/"),
             cf_worker_secret=worker_secret,
             custom_suffix=os.getenv("CUSTOM_SUFFIX", "").strip(),
@@ -319,6 +324,14 @@ class AppConfig:
         if errors:
             raise ConfigError("Telethon 授权配置错误：\n- " + "\n- ".join(errors))
 
+    def load_publish_profiles(self):
+        from publish_profiles import load_publish_profiles
+
+        return load_publish_profiles(
+            self.publish_profiles_dir,
+            fallback_channel_id=self.output_channel_id,
+        )
+
     def validate_for_runtime(self) -> None:
         errors: List[str] = []
         if not self.bot_token:
@@ -344,8 +357,15 @@ class AppConfig:
         if self.enable_channel_monitor:
             if not self.source_channels:
                 errors.append("启用频道监听时必须配置至少一个 SOURCE_CHANNELS")
-            if not self.output_channel_id:
-                errors.append("启用频道监听时必须配置 OUTPUT_CHANNEL_ID")
+            try:
+                profiles = self.load_publish_profiles()
+                if not profiles:
+                    errors.append(
+                        f"启用频道监听时必须在 {self.publish_profiles_dir} 中配置至少一个 *.json 发布文件，"
+                        "或在 .env 中配置 OUTPUT_CHANNEL_ID"
+                    )
+            except ConfigError as exc:
+                errors.append(str(exc))
             if self.monitor_mode == "telethon":
                 if self.telethon_api_id <= 0:
                     errors.append("telethon 模式下必须配置有效的 TELETHON_API_ID")
