@@ -364,8 +364,11 @@ async def test_web_monitor_end_to_end_with_pipeline(test_config: AppConfig, stor
         assert len(published) == 1
         assert published[0][0] == cfg.output_channel_id
         assert len(published[0][1].splitlines()) == 2
-        assert "E2E Channel" in published[0][2]
-        assert "https://t.me/e2e_ch/50" in published[0][2]
+        assert "✅ 节点预览：（可直接点击复制单个节点导入）" in published[0][2]
+        assert "<code>" in published[0][2]
+        assert "(共 2 条节点，完整内容请查看本文档 👆)" in published[0][2]
+        assert "E2E Channel" not in published[0][2]
+        assert "https://t.me/e2e_ch/50" not in published[0][2]
         assert "token=xyz" not in published[0][2]
     finally:
         await monitor.stop()

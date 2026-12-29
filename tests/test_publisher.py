@@ -79,16 +79,77 @@ def test_channel_caption_escapes_html_and_respects_limit():
         processed_at=utc_ts(),
     )
     assert len(caption) <= TELEGRAM_CAPTION_LIMIT
-    assert "「自动订阅更新」" in caption
-    assert "&lt;b&gt;Hack &amp; Test&lt;/b&gt;" in caption
+    assert "✅ 节点预览：（可直接点击复制单个节点导入）" in caption
+    assert "<code>vless://u0@example.com:443#node&lt;0&gt;&amp;ok</code>" in caption
+    assert "<i>(共 3 条节点，完整内容请查看本文档 👆)</i>" in caption
+    assert "来源频道" not in caption
+    assert "来源消息" not in caption
+    assert "Hack" not in caption
     assert "NEVER_SHOW_THIS" not in caption
-    assert "原始订阅链接数：2" in caption
-    assert "下载成功数：1" in caption
-    assert "下载失败数：1" in caption
-    assert "原始节点数量：4" in caption
-    assert "重复节点数量：1" in caption
-    assert "最终节点数量：3" in caption
-    assert "VLESS 数量：3" in caption
+
+
+def test_channel_caption_preview_limit_sections_and_truncation():
+    from publish_profiles import PublishProfile
+
+    long_result = _make_result(10)
+    long_result.renamed_nodes = [f"vless://{'x' * 220}@example.com:443#A<B>&C{i}" for i in range(10)]
+    caption = build_channel_caption(
+        channel_title="Secret Source",
+        message_link="https://t.me/secret/1",
+        result=long_result,
+        profile=PublishProfile(
+            id="p1",
+            name="版本1",
+            channel_id=-1001,
+            preview_nodes=5,
+            include_stats=True,
+        ),
+    )
+    assert len(caption) <= TELEGRAM_CAPTION_LIMIT
+    assert caption.count("<code>") == caption.count("</code>")
+    assert 1 <= caption.count("<code>") <= 4
+    assert "Secret Source" not in caption
+    assert "A&lt;B&gt;&amp;C0" in caption
+
+    # preview_nodes=0 and include_stats=False hide preview and stats lines
+    minimal = build_channel_caption(
+        channel_title="Secret Source",
+        message_link="https://t.me/secret/1",
+        result=_make_result(3),
+        profile=PublishProfile(
+            id="p2",
+            name="版本2",
+            channel_id=-1002,
+            caption_title="自定义标题",
+            caption_header="头部<文案>",
+            caption_footer="底部&文案",
+            preview_nodes=0,
+            include_stats=False,
+        ),
+    )
+    assert "<b>自定义标题</b>" in minimal
+    assert "头部&lt;文案&gt;" in minimal
+    assert "底部&amp;文案" in minimal
+    assert "<code>" not in minimal
+    assert "条节点" not in minimal
+
+    # Overlong header/footer safely truncated without exceeding 1024 chars
+    overlong = build_channel_caption(
+        channel_title="Secret",
+        message_link="https://t.me/secret/1",
+        result=_make_result(3),
+        profile=PublishProfile(
+            id="p3",
+            name="版本3",
+            channel_id=-1003,
+            caption_header="头" * 700,
+            caption_footer="尾" * 700,
+            preview_nodes=5,
+            include_stats=True,
+        ),
+    )
+    assert len(overlong) <= TELEGRAM_CAPTION_LIMIT
+    assert "..." in overlong
 
 
 def test_manual_preview_caption_escapes_html_and_caps_at_1024():
@@ -110,15 +171,17 @@ async def test_refuses_to_publish_empty_subscription(tmp_path: Path):
 async def test_concurrent_publish_isolates_and_cleans_temp_files(tmp_path: Path):
     seen_paths = []
     seen_contents = {}
+    seen_filenames = []
 
     class FakeBot:
         async def send_document(self, chat_id, document, caption, parse_mode):
             path = Path(document.path)
             seen_paths.append(path)
+            seen_filenames.append(document.filename)
             msg_id = len(seen_paths) + 100
             # Read while both concurrent publishes are alive
             await asyncio.sleep(0.05)
-            seen_contents[document.filename] = path.read_text(encoding="utf-8")
+            seen_contents[path] = path.read_text(encoding="utf-8")
             assert parse_mode == "HTML"
             assert len(caption) <= TELEGRAM_CAPTION_LIMIT
             return FakeSentMessage(message_id=msg_id)
@@ -136,8 +199,8 @@ async def test_concurrent_publish_isolates_and_cleans_temp_files(tmp_path: Path)
     )
     assert len(set(msg_ids)) == 2
     assert len(set(seen_paths)) == 2
-    assert len(seen_contents["nodes_Ch1_10.txt"].splitlines()) == 1
-    assert len(seen_contents["nodes_Ch2_20.txt"].splitlines()) == 2
+    assert seen_filenames == ["nodes.txt", "nodes.txt"]
+    assert sorted(len(content.splitlines()) for content in seen_contents.values()) == [1, 2]
     # All temp files cleaned up
     assert list(tmp_dir.iterdir()) == []
 
@@ -189,6 +252,7 @@ async def test_publish_to_three_profiles_same_txt_distinct_meta_and_buttons(tmp_
             id="channel_1",
             name="版本1",
             channel_id=-100101,
+            filename="my_sub.txt",
             filename_prefix="nodes_v1",
             caption_title="标题一",
             caption_footer="底部文案一",
@@ -238,9 +302,9 @@ async def test_publish_to_three_profiles_same_txt_distinct_meta_and_buttons(tmp_
     assert len(outcome.results) == 3
     assert [r["chat_id"] for r in sent_records] == [-100101, -100102, -100103]
     assert [r["filename"] for r in sent_records] == [
-        "nodes_v1_Src_42.txt",
-        "nodes_v2_Src_42.txt",
-        "nodes_v3_Src_42.txt",
+        "my_sub.txt",
+        "nodes_v2.txt",
+        "nodes_v3.txt",
     ]
     # Identical TXT payload across all 3 versions
     assert len({r["content"] for r in sent_records}) == 1

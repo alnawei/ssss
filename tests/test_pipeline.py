@@ -93,18 +93,22 @@ async def test_pipeline_merges_multiple_subs_dedups_and_publishes_single_file(
     assert pub["chat_id"] == test_config.output_channel_id
     lines = [ln for ln in pub["content"].splitlines() if ln.strip()]
     assert len(lines) == 5  # 6 raw nodes - 1 duplicate SS = 5
-    assert "原始订阅链接数：3" in pub["caption"]
-    assert "下载成功数：2" in pub["caption"]
-    assert "下载失败数：1" in pub["caption"]
-    assert "原始节点数量：6" in pub["caption"]
-    assert "重复节点数量：1" in pub["caption"]
-    assert "最终节点数量：5" in pub["caption"]
+    assert "✅ 节点预览：（可直接点击复制单个节点导入）" in pub["caption"]
+    assert "<code>" in pub["caption"]
+    assert "(共 5 条节点，完整内容请查看本文档 👆)" in pub["caption"]
+    assert "来源频道" not in pub["caption"]
+    assert "来源消息" not in pub["caption"]
     assert "s1.example.com" not in pub["caption"]
 
     stored = await storage.get_task(enq.task_id)
     assert stored is not None
     assert stored.status == "succeeded"
     assert stored.published_message_id == 9001
+    assert stored.raw_url_count == 3
+    assert stored.success_url_count == 2
+    assert stored.failed_url_count == 1
+    assert stored.raw_node_count == 6
+    assert stored.duplicate_node_count == 1
     assert stored.node_count == 5
 
 

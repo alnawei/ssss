@@ -24,6 +24,9 @@ _MAX_ALERT_CHARS = 200
 _MAX_COPY_TEXT_CHARS = 256
 
 
+DEFAULT_CAPTION_TITLE = "✅ 节点预览：（可直接点击复制单个节点导入）"
+
+
 @dataclass(frozen=True)
 class PublishButton:
     text: str
@@ -43,7 +46,9 @@ class PublishProfile:
     channel_ids: Tuple[ChatTarget, ...] = ()
     enabled: bool = True
     filename_prefix: str = "nodes"
-    caption_title: str = "「自动订阅更新」"
+    filename: str = ""
+    caption_title: str = DEFAULT_CAPTION_TITLE
+    preview_nodes: int = 5
     include_stats: bool = True
     caption_header: str = ""
     caption_footer: str = ""
@@ -86,7 +91,9 @@ class PublishProfile:
             channel_ids=(channel_id,),
             enabled=True,
             filename_prefix="nodes",
-            caption_title="「自动订阅更新」",
+            filename="",
+            caption_title=DEFAULT_CAPTION_TITLE,
+            preview_nodes=5,
             include_stats=True,
             caption_header="",
             caption_footer="",
@@ -447,9 +454,21 @@ def _parse_profile_file(path: Path) -> PublishProfile:
         _parse_str_field(data, "filename_prefix", "nodes", source_name=source_name).strip()
         or "nodes"
     )
+    filename = _parse_str_field(data, "filename", "", source_name=source_name).strip()
     caption_title = _parse_str_field(
-        data, "caption_title", "「自动订阅更新」", source_name=source_name
+        data, "caption_title", DEFAULT_CAPTION_TITLE, source_name=source_name
     ).strip()
+
+    raw_preview_nodes = data.get("preview_nodes", 5)
+    if isinstance(raw_preview_nodes, bool):
+        raise ConfigError(f"发布配置 {source_name} 的 preview_nodes 必须是 0-10 的整数")
+    preview_nodes = parse_int(
+        None if raw_preview_nodes is None else str(raw_preview_nodes),
+        5,
+        name=f"{source_name}:preview_nodes",
+        minimum=0,
+        maximum=10,
+    )
 
     raw_include_stats = data.get("include_stats", True)
     if isinstance(raw_include_stats, bool):
@@ -475,7 +494,9 @@ def _parse_profile_file(path: Path) -> PublishProfile:
         channel_ids=channel_ids,
         enabled=enabled,
         filename_prefix=filename_prefix,
+        filename=filename,
         caption_title=caption_title,
+        preview_nodes=preview_nodes,
         include_stats=include_stats,
         caption_header=caption_header,
         caption_footer=caption_footer,
@@ -541,10 +562,18 @@ def _parse_env_profile_file(path: Path) -> PublishProfile:
     primary_channel_id: ChatTarget = channel_ids[0] if channel_ids else ""
 
     filename_prefix = env.get("FILENAME_PREFIX", "").strip() or "nodes"
+    filename = env.get("FILENAME", "").strip()
     caption_title = (
         env.get("CAPTION_TITLE", "").strip()
         if "CAPTION_TITLE" in env
-        else "「自动订阅更新」"
+        else DEFAULT_CAPTION_TITLE
+    )
+    preview_nodes = parse_int(
+        env.get("PREVIEW_NODES"),
+        5,
+        name=f"{source_name}:PREVIEW_NODES",
+        minimum=0,
+        maximum=10,
     )
     include_stats = parse_bool(env.get("INCLUDE_STATS"), default=True)
     caption_header = _unescape_env_newlines(env.get("CAPTION_HEADER", "")).strip()
@@ -676,7 +705,9 @@ def _parse_env_profile_file(path: Path) -> PublishProfile:
         channel_ids=channel_ids,
         enabled=enabled,
         filename_prefix=filename_prefix,
+        filename=filename,
         caption_title=caption_title,
+        preview_nodes=preview_nodes,
         include_stats=include_stats,
         caption_header=caption_header,
         caption_footer=caption_footer,

@@ -91,19 +91,25 @@ class MultiPublishOutcome:
 
 
 def build_filename(
-    channel_title: str,
-    channel_id: int,
-    message_id: int,
+    channel_title: str = "",
+    channel_id: int = 0,
+    message_id: int = 0,
     *,
     filename_prefix: str = "nodes",
+    filename: str = "",
 ) -> str:
+    del channel_title, channel_id, message_id
+    raw_filename = (filename or "").strip()
+    if raw_filename:
+        base_name = Path(raw_filename.replace("\\", "/")).name
+        if base_name.lower().endswith(".txt"):
+            base_name = base_name[:-4]
+        safe_name = _SAFE_FILENAME_RE.sub("_", base_name.strip()).strip("_")[:60]
+        if safe_name:
+            return f"{safe_name}.txt"
     safe_prefix = _SAFE_FILENAME_RE.sub("_", (filename_prefix or "").strip()).strip("_") or "nodes"
-    safe_prefix = safe_prefix[:30]
-    safe_channel = _SAFE_FILENAME_RE.sub("_", (channel_title or "").strip()).strip("_")
-    if not safe_channel:
-        safe_channel = str(abs(channel_id))
-    safe_channel = safe_channel[:40]
-    return f"{safe_prefix}_{safe_channel}_{message_id}.txt"
+    safe_prefix = safe_prefix[:40]
+    return f"{safe_prefix}.txt"
 
 
 def _format_processed_time(dt: Optional[datetime]) -> str:
@@ -201,99 +207,83 @@ def build_channel_caption(
             plain_fallback = plain_fallback.replace("{" + k + "}", v)
         return _trim_escaped_plain_text(plain_fallback, limit)
 
-    title_str = profile.caption_title if profile is not None else "「自动订阅更新」"
+    title_str = (
+        profile.caption_title
+        if profile is not None
+        else "✅ 节点预览：（可直接点击复制单个节点导入）"
+    )
     header_raw = profile.caption_header.strip() if profile is not None else ""
     footer_raw = profile.caption_footer.strip() if profile is not None else ""
     include_stats = profile.include_stats if profile is not None else True
+    preview_limit = max(0, profile.preview_nodes if profile is not None else 5)
 
     def _render(
-        title_val: str,
         header_val: str,
         footer_val: str,
-        *,
-        include_link_href: bool = True,
+        preview_chunks: Sequence[str],
     ) -> str:
-        sections: List[str] = []
+        top_parts: List[str] = []
         if title_str:
-            sections.append(f"<b>{html.escape(title_str, quote=True)}</b>")
+            top_parts.append(f"<b>{html.escape(title_str, quote=True)}</b>")
         if header_val:
-            sections.append(html.escape(header_val, quote=False))
+            top_parts.append(html.escape(header_val, quote=False))
+        top_block = "\n".join(top_parts)
 
+        bottom_parts: List[str] = []
         if include_stats:
-            safe_title = html.escape(title_val, quote=True)
-            if message_link and include_link_href:
-                link_line = f'来源消息：<a href="{safe_link}">点击查看原消息</a>'
-            elif message_link:
-                link_line = f"来源消息：{safe_link}"
-            else:
-                link_line = "来源消息：无"
-
-            lines = [
-                f"来源频道：{safe_title}",
-                link_line,
-                f"原始订阅链接数：{result.total_urls}",
-                f"下载成功数：{result.success_urls}",
-                f"下载失败数：{result.failed_urls}",
-                f"原始节点数量：{result.raw_node_count}",
-                f"重复节点数量：{result.duplicate_node_count}",
-                f"最终节点数量：{result.final_node_count}",
-                f"VMess 数量：{counts.get('vmess', 0)}",
-                f"VLESS 数量：{counts.get('vless', 0)}",
-                f"SS 数量：{counts.get('ss', 0)}",
-                f"SSR 数量：{counts.get('ssr', 0)}",
-                f"Trojan 数量：{counts.get('trojan', 0)}",
-                f"处理时间：{ts_str}",
-            ]
+            stats_line = f"<i>(共 {result.final_node_count} 条节点，完整内容请查看本文档 👆)</i>"
             if result.truncated_by_node_limit:
-                lines.append("<i>（已按单任务节点上限截断）</i>")
-            sections.append("\n".join(lines))
-
+                stats_line += "\n<i>（已按单任务节点上限截断）</i>"
+            bottom_parts.append(stats_line)
         if footer_val:
-            sections.append(html.escape(footer_val, quote=False))
-        return "\n".join(sections)
+            bottom_parts.append(html.escape(footer_val, quote=False))
+        bottom_block = "\n".join(bottom_parts)
 
-    caption = _render(raw_title, header_raw, footer_raw)
-    if len(caption) <= limit:
-        return caption
+        if preview_chunks:
+            blocks = [b for b in (top_block, "\n\n".join(preview_chunks), bottom_block) if b]
+            return "\n\n".join(blocks)
+        blocks = [b for b in (top_block, bottom_block) if b]
+        return "\n".join(blocks)
 
-    # 1. Trim channel title
-    cur_title = raw_title[:200]
-    while include_stats and len(cur_title) > 1:
-        cur_title = cur_title[:-5] if len(cur_title) > 10 else cur_title[:-1]
-        caption = _render(f"{cur_title}...", header_raw, footer_raw)
-        if len(caption) <= limit:
-            return caption
+    base = _render(header_raw, footer_raw, ())
+    if len(base) > limit:
+        # 1. Trim footer
+        cur_footer = footer_raw
+        while len(cur_footer) > 1:
+            step = 15 if len(cur_footer) > 40 else 1
+            cur_footer = cur_footer[:-step]
+            candidate = _render(header_raw, f"{cur_footer}..." if cur_footer else "", ())
+            if len(candidate) <= limit:
+                return candidate
+        candidate = _render(header_raw, "", ())
+        if len(candidate) <= limit:
+            return candidate
 
-    # 2. Trim footer
-    cur_footer = footer_raw
-    while len(cur_footer) > 1:
-        step = 15 if len(cur_footer) > 40 else 1
-        cur_footer = cur_footer[:-step]
-        caption = _render("...", header_raw, f"{cur_footer}..." if cur_footer else "")
-        if len(caption) <= limit:
-            return caption
-    caption = _render("...", header_raw, "")
-    if len(caption) <= limit:
-        return caption
+        # 2. Trim header
+        cur_header = header_raw
+        while len(cur_header) > 1:
+            step = 15 if len(cur_header) > 40 else 1
+            cur_header = cur_header[:-step]
+            candidate = _render(f"{cur_header}..." if cur_header else "", "", ())
+            if len(candidate) <= limit:
+                return candidate
+        candidate = _render("", "", ())
+        if len(candidate) <= limit:
+            return candidate
 
-    # 3. Trim header
-    cur_header = header_raw
-    while len(cur_header) > 1:
-        step = 15 if len(cur_header) > 40 else 1
-        cur_header = cur_header[:-step]
-        caption = _render("...", f"{cur_header}..." if cur_header else "", "")
-        if len(caption) <= limit:
-            return caption
-    caption = _render("...", "", "")
-    if len(caption) <= limit:
-        return caption
+        return _trim_escaped_plain_text(title_str or header_raw or footer_raw, limit)
 
-    # 4. Drop link href if still exceeding limit
-    caption = _render("...", "", "", include_link_href=False)
-    if len(caption) <= limit:
-        return caption
+    chunks: List[str] = []
+    if preview_limit > 0 and result.renamed_nodes:
+        for node in result.renamed_nodes[:preview_limit]:
+            entry = f"<code>{html.escape(node, quote=True)}</code>"
+            candidate = _render(header_raw, footer_raw, [*chunks, entry])
+            if len(candidate) <= limit:
+                chunks.append(entry)
+            elif chunks:
+                break
 
-    return _trim_escaped_plain_text(f"{title_str}\n{header_raw}", limit)
+    return _render(header_raw, footer_raw, chunks)
 
 
 def build_manual_preview_caption(
@@ -373,10 +363,8 @@ class ChannelPublisher:
         unique_name = f"task_{task.id}_{safe_key}_{task.message_id}_{uuid.uuid4().hex}.txt"
         tmp_path = self.temp_dir / unique_name
         download_filename = build_filename(
-            task.channel_title,
-            task.channel_id,
-            task.message_id,
             filename_prefix=profile.filename_prefix,
+            filename=profile.filename,
         )
         caption = build_channel_caption(
             channel_title=task.channel_title,

@@ -178,7 +178,9 @@ def test_config_allows_missing_output_channel_id_when_profiles_exist(tmp_path: P
 
 
 def test_custom_filename_caption_sections_template_and_html_escape():
-    assert build_filename("Source CH", -1001, 42, filename_prefix="nodes_v2") == "nodes_v2_Source_CH_42.txt"
+    assert build_filename("Source CH", -1001, 42, filename_prefix="nodes_v2") == "nodes_v2.txt"
+    assert build_filename(filename="my_sub.txt") == "my_sub.txt"
+    assert build_filename(filename="../my sub") == "my_sub.txt"
 
     result = _sample_result()
     profile_sections = PublishProfile(
@@ -186,6 +188,7 @@ def test_custom_filename_caption_sections_template_and_html_escape():
         name="版本1",
         channel_id=-1001,
         caption_title="版本1 <标题&A>",
+        preview_nodes=3,
         include_stats=False,
         caption_header="头部说明 <ok>",
         caption_footer="底部说明 & 提示",
@@ -200,6 +203,9 @@ def test_custom_filename_caption_sections_template_and_html_escape():
     assert "<b>版本1 &lt;标题&amp;A&gt;</b>" in caption
     assert "头部说明 &lt;ok&gt;" in caption
     assert "底部说明 &amp; 提示" in caption
+    assert "<code>" in caption
+    assert "条节点" not in caption
+    assert "来源频道" not in caption
     assert "VMess 数量" not in caption
 
     # Template mode escapes both static text and placeholder values and respects 1024-char limit
@@ -238,6 +244,10 @@ def test_checked_in_example_templates_are_valid():
         assert prof.id == f"channel_{idx}"
         assert prof.id not in ids
         ids.add(prof.id)
+        assert prof.filename == "my_sub.txt"
+        assert prof.preview_nodes == 5
+        assert prof.caption_header == ""
+        assert prof.caption_footer == ""
         assert len(prof.channel_ids) == 2
         assert len(prof.delivery_targets()) == 2
         flat_buttons = [btn for row in prof.buttons for btn in row]
@@ -269,8 +279,10 @@ def test_flat_env_profile_features_and_validation(tmp_path: Path):
                 "NAME=扁平版本1",
                 "ENABLED=true",
                 "CHANNEL_IDS=-10011,-10012,-10011",
+                "FILENAME=custom_sub.txt",
                 "FILENAME_PREFIX=flat_v1",
                 "CAPTION_TITLE=扁平标题",
+                "PREVIEW_NODES=3",
                 "INCLUDE_STATS=true",
                 r"CAPTION_HEADER=第一行\n第二行",
                 r"CAPTION_FOOTER=底部提示\n完毕",
@@ -301,6 +313,8 @@ def test_flat_env_profile_features_and_validation(tmp_path: Path):
     p = profiles[0]
     assert p.id == "flat_1"
     assert p.channel_ids == (-10011, -10012)
+    assert p.filename == "custom_sub.txt"
+    assert p.preview_nodes == 3
     assert p.caption_header == "第一行\n第二行"
     assert p.caption_footer == "底部提示\n完毕"
     assert [len(row) for row in p.buttons] == [3, 1]
@@ -318,6 +332,14 @@ def test_flat_env_profile_features_and_validation(tmp_path: Path):
     with pytest.raises(ConfigError):
         load_publish_profiles(str(tmp_path))
     (tmp_path / "dup.json").unlink()
+
+    # PREVIEW_NODES out of range rejected
+    env_file.write_text(
+        "ID=bad_preview\nCHANNEL_IDS=-1001\nPREVIEW_NODES=11\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError):
+        load_publish_profiles(str(tmp_path))
 
     # alert_text > 200 chars rejected
     env_file.write_text(

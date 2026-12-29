@@ -30,9 +30,11 @@ chmod 600 publish_profiles/channel_*.env
 | `NAME` | 同 `ID` | 显示名称（用于启动日志核对） |
 | `ENABLED` | `true` | `false` 可临时停用该版本 |
 | `CHANNEL_IDS` | - | 目标频道列表，多个用英文逗号分隔（支持 `-100...` 数字 ID 或 `@username`） |
-| `FILENAME_PREFIX` | `nodes` | 发送的 TXT 文件名前缀 |
-| `CAPTION_TITLE` | `「自动订阅更新」` | 顶部加粗标题 |
-| `INCLUDE_STATS` | `true` | 是否附带来源、订阅数、节点数与协议统计 |
+| `FILENAME` | 空 | 发送的 TXT 文件名（如 `my_sub.txt`，自动补 `.txt`；留空则按 `FILENAME_PREFIX` 生成如 `nodes_v1.txt`） |
+| `FILENAME_PREFIX` | `nodes` | `FILENAME` 留空时使用的文件名前缀（不包含来源频道名或消息 ID） |
+| `CAPTION_TITLE` | `✅ 节点预览：（可直接点击复制单个节点导入）` | 顶部加粗标题（留空则不显示标题） |
+| `PREVIEW_NODES` | `5` | 预览展示的最多节点条数（范围 `0-10`，受 Telegram 1024 字上限自动适配，`0` 表示不显示预览） |
+| `INCLUDE_STATS` | `true` | 是否在预览下方显示简洁节点总数提示行（默认样式不再显示来源频道、来源消息和协议明细） |
 | `CAPTION_HEADER` | 空 | 标题下方自定义说明文字（换行写 `\n`） |
 | `CAPTION_FOOTER` | 空 | 底部自定义说明文字（换行写 `\n`） |
 | `CAPTION_TEMPLATE` | 空 | 可选：完整纯文本模板（非空时覆盖上面几项） |
