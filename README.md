@@ -46,7 +46,7 @@ ssss/
 ├── publisher.py                # 多版本自动发布 TXT 文件、自定义文案与底部按钮（HTML 转义/并发隔离）
 ├── pipeline.py                 # 有界并发任务调度、分频道发布记录与重启恢复流水线
 ├── storage.py                  # SQLite 持久化层（含 task_publications 分频道记录表）
-├── publish_profiles/           # 3 套独立发布配置模板（channel_1~3.example.json）
+├── publish_profiles/           # 3 套扁平发布配置模板（channel_1~3.example.env，亦兼容 .json）
 ├── cloudflare-worker/
 │   ├── src/index.js            # 升级版 Cloudflare Worker（POST + Bearer + 白名单 + SSRF/跳转/超时/流式限制）
 │   ├── wrangler.toml           # Wrangler 部署配置模板
@@ -209,21 +209,21 @@ python auth_telethon.py --check
 2. 授予以下权限：**发布消息（Post Messages）**、**发送文件/文档**。
 3. 单频道模式：获取目标频道数字 ID（通常为 `-100` 开头的整数）或公开频道 `@username`，填入 `.env` 的 `OUTPUT_CHANNEL_ID`。
 
-#### 8.1 多版本分频道发布配置（3 个独立文件管理）
+#### 8.1 多版本分频道发布配置（3 个扁平 `.env` 独立文件管理）
 
-如需把**同一份提炼后的 TXT 节点列表**同时发到 3 个不同频道，且每个版本的**文件名、说明文案、底部跳转按钮、目标频道**都各不相同，只需复制 [publish_profiles/](file:///home/antigravity/alnawei/ssss/publish_profiles/README.md) 下的 3 个模板：
+如需把**同一份提炼后的 TXT 节点列表**同时发到多个版本（例如 3 个版本，每版本 2 个频道），且每个版本的**文件名、说明文案、底部按钮（4 文本 + 2 链接）、目标频道**都各不相同，只需复制 [publish_profiles/](file:///home/antigravity/alnawei/ssss/publish_profiles/README.md) 下的 3 个模板：
 
 ```bash
-cp -n publish_profiles/channel_1.example.json publish_profiles/channel_1.json
-cp -n publish_profiles/channel_2.example.json publish_profiles/channel_2.json
-cp -n publish_profiles/channel_3.example.json publish_profiles/channel_3.json
-chmod 600 publish_profiles/channel_*.json
+cp -n publish_profiles/channel_1.example.env publish_profiles/channel_1.env
+cp -n publish_profiles/channel_2.example.env publish_profiles/channel_2.env
+cp -n publish_profiles/channel_3.example.env publish_profiles/channel_3.env
+chmod 600 publish_profiles/channel_*.env
 ```
 
-分别编辑这 3 个文件，将 Bot 添加为全部 3 个目标频道的管理员并授予发消息/发文件权限即可。
+分别编辑这 3 个文件，将 Bot 添加为**所有目标频道**的管理员并授予发消息/发文件权限即可（亦兼容旧版 `*.json` 格式）。
 - 3 个版本共享同一份节点 TXT 内容（共用全局 `CUSTOM_SUFFIX`）。
-- 若某个频道临时发送失败，SQLite 的 `task_publications` 表会记录已成功的频道，重试时**仅补发失败版本**，不会向已成功频道重复刷屏。
-- `publish_profiles/*.json` 已被 `.gitignore` 忽略，避免误提交推广链接或真实频道 ID；详见 [publish_profiles/README.md](file:///home/antigravity/alnawei/ssss/publish_profiles/README.md)。
+- 若某个频道临时发送失败，SQLite 的 `task_publications` 表会记录已成功的频道，重试时**仅补发失败频道**，不会向已成功频道重复刷屏。
+- `publish_profiles/*.env` 与 `publish_profiles/*.json` 均已被 `.gitignore` 忽略；详见 [publish_profiles/README.md](file:///home/antigravity/alnawei/ssss/publish_profiles/README.md)。
 
 ### 9. 部署 Cloudflare Worker
 

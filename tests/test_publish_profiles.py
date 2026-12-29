@@ -227,14 +227,14 @@ def test_custom_filename_caption_sections_template_and_html_escape():
 def test_checked_in_example_templates_are_valid():
     examples_dir = Path("publish_profiles")
     for idx in (1, 2, 3):
-        path = examples_dir / f"channel_{idx}.example.json"
+        path = examples_dir / f"channel_{idx}.example.env"
         assert path.exists()
-    from publish_profiles import _parse_profile_file, build_callback_registry
+    from publish_profiles import _parse_env_profile_file, build_callback_registry
 
     ids = set()
     loaded = []
     for idx in (1, 2, 3):
-        prof = _parse_profile_file(examples_dir / f"channel_{idx}.example.json")
+        prof = _parse_env_profile_file(examples_dir / f"channel_{idx}.example.env")
         assert prof.id == f"channel_{idx}"
         assert prof.id not in ids
         ids.add(prof.id)
@@ -259,6 +259,83 @@ def test_checked_in_example_templates_are_valid():
     assert len(registry) == 12  # 3 templates * 4 text buttons each
 
 
+def test_flat_env_profile_features_and_validation(tmp_path: Path):
+    env_file = tmp_path / "channel_env.env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "# 扁平测试配置",
+                "ID=flat_1",
+                "NAME=扁平版本1",
+                "ENABLED=true",
+                "CHANNEL_IDS=-10011,-10012,-10011",
+                "FILENAME_PREFIX=flat_v1",
+                "CAPTION_TITLE=扁平标题",
+                "INCLUDE_STATS=true",
+                r"CAPTION_HEADER=第一行\n第二行",
+                r"CAPTION_FOOTER=底部提示\n完毕",
+                "BUTTONS_PER_ROW=3",
+                "TEXT_BTN_SHOW_ALERT=true",
+                "TEXT_BTN_1_TEXT=文本1",
+                r"TEXT_BTN_1_ALERT=弹窗1\n换行",
+                "TEXT_BTN_2_TEXT=文本2",
+                "TEXT_BTN_2_ALERT=轻提示2",
+                "TEXT_BTN_2_SHOW_ALERT=false",
+                "TEXT_BTN_3_TEXT=",
+                "TEXT_BTN_3_ALERT=空槽位应跳过",
+                "COPY_BTN_1_TEXT=复制口令",
+                "COPY_BTN_1_COPY=CODE-999",
+                "URL_BTN_1_TEXT=链接1",
+                "URL_BTN_1_URL=https://t.me/demo_1",
+                "URL_BTN_2_TEXT=",
+                "URL_BTN_2_URL=",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    # Also ensure *.example.env is ignored
+    (tmp_path / "channel_ignored.example.env").write_text("ID=ex\nCHANNEL_IDS=-10099\n", encoding="utf-8")
+
+    profiles = load_publish_profiles(str(tmp_path))
+    assert len(profiles) == 1
+    p = profiles[0]
+    assert p.id == "flat_1"
+    assert p.channel_ids == (-10011, -10012)
+    assert p.caption_header == "第一行\n第二行"
+    assert p.caption_footer == "底部提示\n完毕"
+    assert [len(row) for row in p.buttons] == [3, 1]
+    assert p.buttons[0][0].button_type == "text"
+    assert p.buttons[0][0].alert_text == "弹窗1\n换行"
+    assert p.buttons[0][0].show_alert is True
+    assert p.buttons[0][1].show_alert is False
+    assert p.buttons[0][2].button_type == "copy"
+    assert p.buttons[0][2].copy_text == "CODE-999"
+    assert p.buttons[1][0].button_type == "url"
+    assert p.buttons[1][0].url == "https://t.me/demo_1"
+
+    # Mixed .env + .json duplicate ID must be rejected
+    _write_json(tmp_path / "dup.json", {"id": "flat_1", "channel_ids": [-10099]})
+    with pytest.raises(ConfigError):
+        load_publish_profiles(str(tmp_path))
+    (tmp_path / "dup.json").unlink()
+
+    # alert_text > 200 chars rejected
+    env_file.write_text(
+        f"ID=bad_alert\nCHANNEL_IDS=-1001\nTEXT_BTN_1_TEXT=t\nTEXT_BTN_1_ALERT={'x' * 201}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError):
+        load_publish_profiles(str(tmp_path))
+
+    # URL button missing URL rejected
+    env_file.write_text(
+        "ID=bad_url\nCHANNEL_IDS=-1001\nURL_BTN_1_TEXT=缺链接\nURL_BTN_1_URL=\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError):
+        load_publish_profiles(str(tmp_path))
+
+
 def test_text_copy_url_buttons_jsonc_and_delivery_targets(tmp_path: Path):
     # JSONC comments must be stripped safely without touching https:// inside strings
     jsonc_file = tmp_path / "channel_jsonc.json"
@@ -267,17 +344,17 @@ def test_text_copy_url_buttons_jsonc_and_delivery_targets(tmp_path: Path):
         {
           // 顶部行注释
           "id": "ch_multi",
-          "channel_ids": [-10010, -10020, -10010, "@extra_ch"],
+          "channel_ids": [-10010, -10020, -10010, "@extra_ch",],
           /* 块注释 */
           "buttons": [
             [
-              {"type": "text", "text": "说明", "alert_text": "弹窗内容", "show_alert": true},
-              {"type": "copy", "text": "复制", "copy_text": "COPY-ME-123"}
+              {"type": "text", "text": "说明", "alert_text": "弹窗内容,]", "show_alert": true,},
+              {"type": "copy", "text": "复制", "copy_text": "COPY-ME-123"},
             ],
             [
-              {"type": "url", "text": "官网", "url": "https://example.com/a//b"}
-            ]
-          ]
+              {"type": "url", "text": "官网", "url": "https://example.com/a//b"},
+            ],
+          ],
         }
         """,
         encoding="utf-8",
@@ -293,6 +370,7 @@ def test_text_copy_url_buttons_jsonc_and_delivery_targets(tmp_path: Path):
     )
     kb = build_inline_keyboard(p.buttons)
     assert kb is not None
+    assert p.buttons[0][0].alert_text == "弹窗内容,]"
     assert kb.inline_keyboard[0][0].callback_data.startswith("pbtn:ch_multi:")
     assert kb.inline_keyboard[0][1].copy_text.text == "COPY-ME-123"
     assert kb.inline_keyboard[1][0].url == "https://example.com/a//b"

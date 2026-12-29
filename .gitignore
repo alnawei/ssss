@@ -2,6 +2,8 @@
 .env
 .env.local
 .env.*.local
+publish_profiles/*.env
+!publish_profiles/*.example.env
 publish_profiles/*.json
 !publish_profiles/*.example.json
 

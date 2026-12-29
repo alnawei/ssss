@@ -369,7 +369,7 @@ class AppConfig:
                 profiles = self.load_publish_profiles()
                 if not profiles:
                     errors.append(
-                        f"启用频道监听时必须在 {self.publish_profiles_dir} 中配置至少一个 *.json 发布文件，"
+                        f"启用频道监听时必须在 {self.publish_profiles_dir} 中配置至少一个 *.env（或 *.json）发布文件，"
                         "或在 .env 中配置 OUTPUT_CHANNEL_ID"
                     )
             except ConfigError as exc:

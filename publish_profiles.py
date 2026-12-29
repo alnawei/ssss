@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from urllib.parse import urlsplit
 
 from aiogram.types import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup
+from dotenv import dotenv_values
 
-from config import ConfigError, parse_bool, parse_chat_id
+from config import ConfigError, parse_bool, parse_chat_id, parse_csv_list, parse_int
 
 ChatTarget = Union[int, str]
 
@@ -137,6 +139,47 @@ def _strip_json_comments(text: str) -> str:
                 i += 1
             i += 2
             continue
+
+        out.append(ch)
+        i += 1
+
+    return _strip_trailing_commas("".join(out))
+
+
+def _strip_trailing_commas(text: str) -> str:
+    """Remove trailing commas before '}' or ']' outside JSON string literals."""
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    in_string = False
+    escaped = False
+
+    while i < n:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == ",":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j < n and text[j] in "}]":
+                i += 1
+                continue
 
         out.append(ch)
         i += 1
@@ -442,37 +485,247 @@ def _parse_profile_file(path: Path) -> PublishProfile:
     )
 
 
+def _unescape_env_newlines(value: str) -> str:
+    return value.replace("\\n", "\n")
+
+
+_TEXT_BTN_RE = re.compile(r"^TEXT_BTN_(\d+)_TEXT$")
+_COPY_BTN_RE = re.compile(r"^COPY_BTN_(\d+)_TEXT$")
+_URL_BTN_RE = re.compile(r"^URL_BTN_(\d+)_TEXT$")
+_URL_BTN_LINK_RE = re.compile(r"^URL_BTN_(\d+)_URL$")
+_COPY_BTN_VAL_RE = re.compile(r"^COPY_BTN_(\d+)_COPY$")
+
+
+def _parse_env_profile_file(path: Path) -> PublishProfile:
+    source_name = path.name
+    try:
+        raw_values = dotenv_values(dotenv_path=path, encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"读取发布配置文件失败 ({source_name}): {exc}") from exc
+
+    env: Dict[str, str] = {
+        str(k).strip().upper(): ("" if v is None else str(v))
+        for k, v in raw_values.items()
+        if k is not None
+    }
+
+    profile_id = env.get("ID", "").strip() or path.stem
+    if not profile_id:
+        raise ConfigError(f"发布配置 {source_name} 的 ID 不能为空")
+    name = env.get("NAME", "").strip() or profile_id
+    enabled = parse_bool(env.get("ENABLED"), default=True)
+
+    # Parse CHANNEL_IDS (comma-separated) and optional legacy CHANNEL_ID
+    targets: List[ChatTarget] = []
+    seen_targets = set()
+
+    def _add_target(raw_cid: str, label: str) -> None:
+        parsed = parse_chat_id(raw_cid, name=label)
+        if parsed is None:
+            return
+        key = str(parsed)
+        if key not in seen_targets:
+            seen_targets.add(key)
+            targets.append(parsed)
+
+    for idx, item in enumerate(parse_csv_list(env.get("CHANNEL_IDS"))):
+        _add_target(item, f"{source_name}:CHANNEL_IDS[{idx}]")
+    if env.get("CHANNEL_ID", "").strip():
+        _add_target(env["CHANNEL_ID"].strip(), f"{source_name}:CHANNEL_ID")
+
+    if enabled and not targets:
+        raise ConfigError(
+            f"发布配置 {source_name} 已启用但缺少目标频道，请在 CHANNEL_IDS 中至少填写一个频道"
+        )
+    channel_ids = tuple(targets)
+    primary_channel_id: ChatTarget = channel_ids[0] if channel_ids else ""
+
+    filename_prefix = env.get("FILENAME_PREFIX", "").strip() or "nodes"
+    caption_title = (
+        env.get("CAPTION_TITLE", "").strip()
+        if "CAPTION_TITLE" in env
+        else "「自动订阅更新」"
+    )
+    include_stats = parse_bool(env.get("INCLUDE_STATS"), default=True)
+    caption_header = _unescape_env_newlines(env.get("CAPTION_HEADER", "")).strip()
+    caption_footer = _unescape_env_newlines(env.get("CAPTION_FOOTER", "")).strip()
+    caption_template = _unescape_env_newlines(env.get("CAPTION_TEMPLATE", "")).strip()
+
+    buttons_per_row = parse_int(
+        env.get("BUTTONS_PER_ROW"),
+        2,
+        name=f"{source_name}:BUTTONS_PER_ROW",
+        minimum=1,
+        maximum=8,
+    )
+    default_show_alert = parse_bool(env.get("TEXT_BTN_SHOW_ALERT"), default=True)
+
+    # Collect buttons in order: text -> copy -> url, preserving numeric index order.
+    pending_buttons: List[Dict[str, Any]] = []
+
+    text_indices = sorted(
+        {int(m.group(1)) for k in env if (m := _TEXT_BTN_RE.match(k))}
+    )
+    for n in text_indices:
+        btn_text = env.get(f"TEXT_BTN_{n}_TEXT", "").strip()
+        if not btn_text:
+            continue
+        alert_text = _unescape_env_newlines(env.get(f"TEXT_BTN_{n}_ALERT", "")).strip()
+        if len(alert_text) > _MAX_ALERT_CHARS:
+            raise ConfigError(
+                f"发布配置 {source_name} 的 TEXT_BTN_{n}_ALERT 超过 Telegram 弹窗上限"
+                f"（{len(alert_text)} > {_MAX_ALERT_CHARS} 字符）"
+            )
+        show_alert = parse_bool(
+            env.get(f"TEXT_BTN_{n}_SHOW_ALERT"),
+            default=default_show_alert,
+        )
+        pending_buttons.append(
+            {
+                "button_type": "text",
+                "text": btn_text,
+                "alert_text": alert_text,
+                "show_alert": show_alert,
+            }
+        )
+
+    copy_indices = sorted(
+        {
+            int(m.group(1))
+            for k in env
+            if (m := _COPY_BTN_RE.match(k)) or (m := _COPY_BTN_VAL_RE.match(k))
+        }
+    )
+    for n in copy_indices:
+        btn_text = env.get(f"COPY_BTN_{n}_TEXT", "").strip()
+        copy_val = _unescape_env_newlines(env.get(f"COPY_BTN_{n}_COPY", "")).strip()
+        if not btn_text and not copy_val:
+            continue
+        if not btn_text or not copy_val:
+            raise ConfigError(
+                f"发布配置 {source_name} 的复制按钮 COPY_BTN_{n} 必须同时填写 _TEXT 和 _COPY"
+            )
+        if len(copy_val) > _MAX_COPY_TEXT_CHARS:
+            raise ConfigError(
+                f"发布配置 {source_name} 的 COPY_BTN_{n}_COPY 超过 Telegram 上限"
+                f"（{len(copy_val)} > {_MAX_COPY_TEXT_CHARS} 字符）"
+            )
+        pending_buttons.append(
+            {"button_type": "copy", "text": btn_text, "copy_text": copy_val}
+        )
+
+    url_indices = sorted(
+        {
+            int(m.group(1))
+            for k in env
+            if (m := _URL_BTN_RE.match(k)) or (m := _URL_BTN_LINK_RE.match(k))
+        }
+    )
+    for n in url_indices:
+        btn_text = env.get(f"URL_BTN_{n}_TEXT", "").strip()
+        raw_url = env.get(f"URL_BTN_{n}_URL", "").strip()
+        if not btn_text and not raw_url:
+            continue
+        if not btn_text or not raw_url:
+            raise ConfigError(
+                f"发布配置 {source_name} 的链接按钮 URL_BTN_{n} 必须同时填写 _TEXT 和 _URL"
+            )
+        valid_url = _validate_button_url(raw_url, source_name=source_name)
+        pending_buttons.append(
+            {"button_type": "url", "text": btn_text, "url": valid_url}
+        )
+
+    button_rows: List[Tuple[PublishButton, ...]] = []
+    for start in range(0, len(pending_buttons), buttons_per_row):
+        row_idx = start // buttons_per_row
+        chunk = pending_buttons[start : start + buttons_per_row]
+        row_items: List[PublishButton] = []
+        for col_idx, item in enumerate(chunk):
+            if item["button_type"] == "text":
+                row_items.append(
+                    PublishButton(
+                        text=item["text"],
+                        button_type="text",
+                        alert_text=item["alert_text"],
+                        show_alert=item["show_alert"],
+                        callback_data=_make_callback_data(profile_id, row_idx, col_idx),
+                    )
+                )
+            elif item["button_type"] == "copy":
+                row_items.append(
+                    PublishButton(
+                        text=item["text"],
+                        button_type="copy",
+                        copy_text=item["copy_text"],
+                    )
+                )
+            else:
+                row_items.append(
+                    PublishButton(
+                        text=item["text"],
+                        button_type="url",
+                        url=item["url"],
+                    )
+                )
+        button_rows.append(tuple(row_items))
+
+    return PublishProfile(
+        id=profile_id,
+        name=name,
+        channel_id=primary_channel_id,
+        channel_ids=channel_ids,
+        enabled=enabled,
+        filename_prefix=filename_prefix,
+        caption_title=caption_title,
+        include_stats=include_stats,
+        caption_header=caption_header,
+        caption_footer=caption_footer,
+        caption_template=caption_template,
+        buttons=tuple(button_rows),
+        source_file=str(path),
+    )
+
+
+def _is_active_profile_file(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    lower_name = path.name.lower()
+    if lower_name.endswith(".example.env") or lower_name.endswith(".example.json"):
+        return False
+    return path.suffix.lower() in {".env", ".json"}
+
+
 def load_publish_profiles(
     profiles_dir: str,
     fallback_channel_id: Optional[ChatTarget] = None,
 ) -> Tuple[PublishProfile, ...]:
-    """Load enabled publish profiles from *.json files, ignoring *.example.json.
+    """Load enabled publish profiles from *.env and legacy *.json files.
 
-    If no non-example JSON files exist in profiles_dir and fallback_channel_id is provided,
-    returns a single backward-compatible default profile.
+    Ignores *.example.env and *.example.json templates. Falls back to a single default
+    profile for fallback_channel_id when no active profile files exist.
     """
     dir_path = Path(profiles_dir)
-    json_files: List[Path] = []
+    profile_files: List[Path] = []
     if dir_path.exists():
         if not dir_path.is_dir():
             raise ConfigError(f"PUBLISH_PROFILES_DIR 不是目录: {profiles_dir}")
-        json_files = sorted(
-            p
-            for p in dir_path.iterdir()
-            if p.is_file()
-            and p.suffix.lower() == ".json"
-            and not p.name.lower().endswith(".example.json")
+        profile_files = sorted(
+            p for p in dir_path.iterdir() if _is_active_profile_file(p)
         )
 
-    if not json_files:
+    if not profile_files:
         if fallback_channel_id is not None and str(fallback_channel_id).strip() != "":
             return (PublishProfile.default_for_channel(fallback_channel_id),)
         return ()
 
     seen_ids = set()
     enabled_profiles: List[PublishProfile] = []
-    for path in json_files:
-        profile = _parse_profile_file(path)
+    for path in profile_files:
+        profile = (
+            _parse_env_profile_file(path)
+            if path.suffix.lower() == ".env"
+            else _parse_profile_file(path)
+        )
         if profile.id in seen_ids:
             raise ConfigError(
                 f"发布配置存在重复 id={profile.id!r}（冲突文件: {path.name}）"
