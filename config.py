@@ -113,7 +113,10 @@ class AppConfig:
     initial_backfill_enabled: bool = False
     initial_backfill_limit: int = 5
 
-    # Feature flags
+    # Feature flags & monitor mode
+    monitor_mode: str = "telethon"
+    web_poll_interval: int = 60
+    web_monitor_proxy: str = ""
     enable_channel_monitor: bool = True
     enable_manual_bot: bool = True
 
@@ -253,6 +256,15 @@ class AppConfig:
                 minimum=1,
                 maximum=100,
             ),
+            monitor_mode=(os.getenv("MONITOR_MODE", "telethon").strip().lower() or "telethon"),
+            web_poll_interval=parse_int(
+                os.getenv("WEB_POLL_INTERVAL"),
+                60,
+                name="WEB_POLL_INTERVAL",
+                minimum=15,
+                maximum=3600,
+            ),
+            web_monitor_proxy=os.getenv("WEB_MONITOR_PROXY", "").strip(),
             enable_channel_monitor=parse_bool(
                 os.getenv("ENABLE_CHANNEL_MONITOR"), default=True
             ),
@@ -285,6 +297,13 @@ class AppConfig:
             self.cf_worker_secret,
             self.telethon_phone,
         ]
+        if self.web_monitor_proxy:
+            try:
+                proxy_password = urlsplit(self.web_monitor_proxy).password
+                if proxy_password:
+                    candidates.append(proxy_password)
+            except ValueError:
+                pass
         return [c for c in candidates if c]
 
     def validate_for_auth(self) -> None:
@@ -314,15 +333,32 @@ class AppConfig:
             errors.append("缺少 CF_WORKER_SECRET")
         if self.retry_base_delay > self.retry_max_delay:
             errors.append("RETRY_BASE_DELAY 不能大于 RETRY_MAX_DELAY")
+        if self.monitor_mode not in {"telethon", "web"}:
+            errors.append(
+                f"无效的 MONITOR_MODE: {self.monitor_mode!r}（仅支持 telethon 或 web）"
+            )
+        if self.web_monitor_proxy:
+            parsed_proxy = urlsplit(self.web_monitor_proxy)
+            if parsed_proxy.scheme not in {"http", "https"} or not parsed_proxy.hostname:
+                errors.append("WEB_MONITOR_PROXY 必须是合法的 HTTP/HTTPS 代理 URL")
         if self.enable_channel_monitor:
-            if self.telethon_api_id <= 0:
-                errors.append("启用频道监听时必须配置有效的 TELETHON_API_ID")
-            if not self.telethon_api_hash:
-                errors.append("启用频道监听时必须配置 TELETHON_API_HASH")
             if not self.source_channels:
                 errors.append("启用频道监听时必须配置至少一个 SOURCE_CHANNELS")
             if not self.output_channel_id:
                 errors.append("启用频道监听时必须配置 OUTPUT_CHANNEL_ID")
+            if self.monitor_mode == "telethon":
+                if self.telethon_api_id <= 0:
+                    errors.append("telethon 模式下必须配置有效的 TELETHON_API_ID")
+                if not self.telethon_api_hash:
+                    errors.append("telethon 模式下必须配置 TELETHON_API_HASH")
+            elif self.monitor_mode == "web" and self.source_channels:
+                from web_channel_monitor import parse_web_channel_username
+
+                for spec in self.source_channels:
+                    try:
+                        parse_web_channel_username(spec)
+                    except ValueError as exc:
+                        errors.append(str(exc))
         if self.failure_notify_enabled and not self.failure_notify_chat_id:
             errors.append("启用 FAILURE_NOTIFY_ENABLED=true 时必须配置 FAILURE_NOTIFY_CHAT_ID")
         if errors:

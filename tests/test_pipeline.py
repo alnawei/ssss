@@ -253,3 +253,26 @@ async def test_manual_bot_router_reuses_subscription_service(test_config: AppCon
     assert "香港" in sent_docs[0][1] or "vmess://" in sent_docs[0][0]
     assert sent_docs[0][2] == "HTML"
     processing_msg.delete.assert_awaited_once()
+
+
+async def test_application_selects_monitor_mode_and_initializes_fatal_error(test_config: AppConfig):
+    from channel_monitor import ChannelMonitor
+    from node_bot import Application
+    from web_channel_monitor import WebChannelMonitor
+
+    web_cfg = AppConfig(**{**test_config.__dict__, "monitor_mode": "web"})
+    web_app = Application(web_cfg)
+    try:
+        assert isinstance(web_app.monitor, WebChannelMonitor)
+        assert web_app._fatal_error is None
+    finally:
+        await web_app.bot.session.close()
+
+    telethon_cfg = AppConfig(**{**test_config.__dict__, "monitor_mode": "telethon"})
+    telethon_app = Application(telethon_cfg)
+    try:
+        assert isinstance(telethon_app.monitor, ChannelMonitor)
+        assert telethon_app._fatal_error is None
+        assert telethon_app.monitor.on_fatal_error == telethon_app._handle_fatal_error
+    finally:
+        await telethon_app.bot.session.close()

@@ -10,7 +10,7 @@ import signal
 import sys
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 from aiogram import Bot, Dispatcher, F, Router, types
 from aiogram.client.default import DefaultBotProperties
@@ -26,6 +26,7 @@ from publisher import ChannelPublisher, build_manual_preview_caption
 from storage import Storage
 from subscription_extractor import SubscriptionExtractor
 from subscription_service import SubscriptionService
+from web_channel_monitor import WebChannelMonitor
 from worker_client import WorkerClient
 
 logger = logging.getLogger(__name__)
@@ -142,17 +143,29 @@ class Application:
             subscription_service=self.subscription_service,
             publisher=self.publisher,
         )
-        self.monitor: Optional[ChannelMonitor] = (
-            ChannelMonitor(
-                config=config,
-                storage=self.storage,
-                extractor=self.extractor,
-                on_task_enqueued=self.pipeline.notify_new_task,
-            )
-            if config.enable_channel_monitor
-            else None
-        )
+        self._fatal_error: Optional[BaseException] = None
+        self.monitor: Optional[Union[ChannelMonitor, WebChannelMonitor]] = None
+        if config.enable_channel_monitor:
+            if config.monitor_mode == "web":
+                self.monitor = WebChannelMonitor(
+                    config=config,
+                    storage=self.storage,
+                    extractor=self.extractor,
+                    on_task_enqueued=self.pipeline.notify_new_task,
+                )
+            else:
+                self.monitor = ChannelMonitor(
+                    config=config,
+                    storage=self.storage,
+                    extractor=self.extractor,
+                    on_task_enqueued=self.pipeline.notify_new_task,
+                    on_fatal_error=self._handle_fatal_error,
+                )
         self._shutdown_event = asyncio.Event()
+
+    def _handle_fatal_error(self, exc: BaseException) -> None:
+        self._fatal_error = exc
+        self._shutdown_event.set()
 
     def request_shutdown(self) -> None:
         self._shutdown_event.set()
@@ -164,6 +177,7 @@ class Application:
             await self.pipeline.start()
             assert self.monitor is not None
             await self.monitor.start()
+            logger.info("频道采集模式已启动: MONITOR_MODE=%s", self.config.monitor_mode)
         logger.info("系统核心组件已启动完成")
 
     async def shutdown(self) -> None:

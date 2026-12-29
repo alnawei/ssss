@@ -132,11 +132,36 @@ chmod 600 .env
 | `COMPENSATION_SCAN_LIMIT` | 否 | `100` | 单批补偿扫描消息数 |
 | `INITIAL_BACKFILL_ENABLED` | 否 | `false` | 首次启动是否补抓最近几条历史消息 |
 | `INITIAL_BACKFILL_LIMIT` | 否 | `5` | 首次补抓上限 |
+| `MONITOR_MODE` | 否 | `telethon` | `telethon`（个人号实时监听）或 `web`（免 Telethon，`t.me/s/` 网页预览轮询） |
+| `WEB_POLL_INTERVAL` | 否 | `60` | `web` 模式轮询间隔（秒，15–3600） |
+| `WEB_MONITOR_PROXY` | 否 | 留空 | `web` 模式访问 `t.me/s/` 的可选 HTTP/HTTPS 代理 |
 | `ENABLE_CHANNEL_MONITOR` | 否 | `true` | 是否开启频道自动监听与发布流水线 |
 | `ENABLE_MANUAL_BOT` | 否 | `true` | 是否保留原有 Bot 私聊手动解析功能 |
 | `DATABASE_PATH` | 否 | `./data/subscriptions.db` | SQLite 数据库路径 |
 | `TEMP_DIR` | 否 | `./data/tmp` | 并发隔离临时文件目录 |
 | `LOG_LEVEL` / `LOG_FILE` | 否 | `INFO` / `./logs/app.log` | 日志级别与文件路径 |
+
+### 4.1 免 Telethon 模式（`MONITOR_MODE=web`）
+
+如果你暂时无法在 `my.telegram.org` 申请到 `API ID` / `API HASH`，可直接启用内置的 `web_channel_monitor.py`（通过 `https://t.me/s/<频道名>` 公开网页预览轮询，**无需个人账号、无需 `auth_telethon.py`、无需新增依赖**）：
+
+```env
+MONITOR_MODE=web
+WEB_POLL_INTERVAL=60
+WEB_MONITOR_PROXY=
+ENABLE_CHANNEL_MONITOR=true
+ENABLE_MANUAL_BOT=true
+
+BOT_TOKEN=你的_Bot_Token
+SOURCE_CHANNELS=@public_channel_1,https://t.me/public_channel_2
+OUTPUT_CHANNEL_ID=-1009876543210
+CF_WORKER_URL=https://你的worker地址.workers.dev
+CF_WORKER_SECRET=与_WORKER_TOKEN_一致
+```
+
+- **适用条件与限制**：仅支持**已开启公开网页预览**的频道（`SOURCE_CHANNELS` 必须为 `@username` 或 `t.me/<username>` 链接，不支持纯数字 ID、私有频道或 `t.me/+...` 邀请链接）；消息发现延迟约为 `WEB_POLL_INTERVAL` 秒。
+- **能力一致性**：同样支持首次基线不发历史消息、重启后 `?after=<id>` 补扫、SQLite 唯一约束去重、隐藏链接与内联 URL 按钮提取、跳过引用回复中的旧链接。
+- **后续切回 Telethon**：申请到 `API ID` / `API HASH` 后，填写 `TELETHON_*`、执行 `python auth_telethon.py`，再将 `MONITOR_MODE` 改回 `telethon` 重启即可。
 
 ### 5. 执行首次 Telethon 授权
 

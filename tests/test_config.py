@@ -92,3 +92,37 @@ def test_redaction_and_logging_filter(tmp_path: Path):
     rec = logging.LogRecord("x", logging.INFO, "", 1, "hash=%s", ("hash1234567890",), None)
     assert flt.filter(rec)
     assert "hash1234567890" not in rec.getMessage()
+
+
+def test_web_monitor_mode_validation():
+    web_cfg = AppConfig(
+        bot_token="123456:TEST_TOKEN",
+        monitor_mode="web",
+        web_poll_interval=60,
+        web_monitor_proxy="http://user:proxy-pass-secret@127.0.0.1:8080",
+        source_channels=("@public_ch", "https://t.me/s/another_ch"),
+        output_channel_id=-100999888777,
+        cf_worker_url="https://proxy.example.workers.dev",
+        cf_worker_secret="worker-secret",
+        enable_channel_monitor=True,
+    )
+    # Must pass without TELETHON_API_ID / TELETHON_API_HASH
+    web_cfg.validate_for_runtime()
+    assert "proxy-pass-secret" in web_cfg.secrets_for_redaction()
+
+    # Numeric IDs must be rejected in web mode
+    bad_id_cfg = AppConfig(
+        **{**web_cfg.__dict__, "source_channels": ("-1001234567890",)}
+    )
+    with pytest.raises(ConfigError):
+        bad_id_cfg.validate_for_runtime()
+
+    # Invalid monitor mode must be rejected
+    bad_mode_cfg = AppConfig(**{**web_cfg.__dict__, "monitor_mode": "invalid"})
+    with pytest.raises(ConfigError):
+        bad_mode_cfg.validate_for_runtime()
+
+    # Invalid proxy URL must be rejected
+    bad_proxy_cfg = AppConfig(**{**web_cfg.__dict__, "web_monitor_proxy": "socks5://bad"})
+    with pytest.raises(ConfigError):
+        bad_proxy_cfg.validate_for_runtime()
