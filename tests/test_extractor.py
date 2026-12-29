@@ -158,3 +158,95 @@ def test_domain_whitelist():
         "https://sub.allowed.net/sub2",
         "https://allowed.net/sub3",
     ]
+
+
+def test_real_world_nodebuf_message_extracts_only_v2ray():
+    extractor = SubscriptionExtractor()
+    msg = FakeTelethonMessage(
+        message="""📡 免费节点更新 · 30 个
+2026-12-28 20:00
+
+🔴 24 小时免费节点直播（YouTube）
+https://tt.vg/live
+
+Clash / Mihomo：
+https://nodebuf.com/node-sub/5d970608a88fe94b63ffee4d65fe9bd887ea82b444d206af79a1c854496a4fb4/mihomo
+
+sing-box：
+https://nodebuf.com/node-sub/5d970608a88fe94b63ffee4d65fe9bd887ea82b444d206af79a1c854496a4fb4/singbox
+
+V2Ray：
+https://nodebuf.com/node-sub/5d970608a88fe94b63ffee4d65fe9bd887ea82b444d206af79a1c854496a4fb4/v2ray
+
+订阅有效至 2026/12/29 20:00。"""
+    )
+    assert extractor.extract_from_message(msg) == [
+        "https://nodebuf.com/node-sub/5d970608a88fe94b63ffee4d65fe9bd887ea82b444d206af79a1c854496a4fb4/v2ray"
+    ]
+
+
+def test_multiple_distinct_hash_groups_each_keep_v2ray():
+    extractor = SubscriptionExtractor()
+    h1 = "5d970608a88fe94b63ffee4d65fe9bd887ea82b444d206af79a1c854496a4fb4"
+    h2 = "3add1f76c10d2fe76bc8f060fceea9736fc71f44b4cdd1e2b2dab9544cc8e9b1"
+    msg = FakeTelethonMessage(
+        message=(
+            f"https://nodebuf.com/node-sub/{h1}/mihomo\n"
+            f"https://nodebuf.com/node-sub/{h1}/singbox\n"
+            f"https://nodebuf.com/node-sub/{h1}/v2ray\n"
+            f"https://nodebuf.com/node-sub/{h2}/mihomo\n"
+            f"https://nodebuf.com/node-sub/{h2}/singbox\n"
+            f"https://nodebuf.com/node-sub/{h2}/v2ray\n"
+        )
+    )
+    assert extractor.extract_from_message(msg) == [
+        f"https://nodebuf.com/node-sub/{h1}/v2ray",
+        f"https://nodebuf.com/node-sub/{h2}/v2ray",
+    ]
+
+
+def test_compatible_format_variants_prefer_v2ray_and_keep_standalone_urls():
+    extractor = SubscriptionExtractor()
+    msg = FakeTelethonMessage(
+        message=(
+            "https://prov.example.com/sub/abc/shadowrocket\n"
+            "https://prov.example.com/sub/abc/base64\n"
+            "https://prov.example.com/sub/abc/v2ray\n"
+            "https://api.example.net/feed?token=xyz&target=clash\n"
+            "https://api.example.net/feed?token=xyz&target=singbox\n"
+            "https://api.example.net/feed?token=xyz&target=shadowrocket\n"
+            "https://api.example.net/feed?token=xyz&target=v2ray\n"
+            "https://simple.example.org/sub?token=standalone\n"
+        )
+    )
+    assert extractor.extract_from_message(msg) == [
+        "https://prov.example.com/sub/abc/v2ray",
+        "https://api.example.net/feed?token=xyz&target=v2ray",
+        "https://simple.example.org/sub?token=standalone",
+    ]
+
+
+def test_filters_config_extensions_promo_hosts_blacklist_and_exclude_patterns():
+    extractor = SubscriptionExtractor(
+        domain_blacklist=["promo.example.com", ".ads.net"],
+        url_exclude_patterns=[r"/live$", r"[?&]skip=1"],
+    )
+    msg = FakeTelethonMessage(
+        message=(
+            "https://youtube.com/watch?v=123\n"
+            "https://youtu.be/abc\n"
+            "https://tt.vg/live\n"
+            "https://cdn.example.com/config.yaml\n"
+            "https://cdn.example.com/rules.yml\n"
+            "https://cdn.example.com/profile.conf\n"
+            "https://cdn.example.com/geo.srs\n"
+            "https://promo.example.com/sub\n"
+            "https://sub.ads.net/feed\n"
+            "https://ok.example.com/stream/live\n"
+            "https://ok.example.com/sub?skip=1\n"
+            "https://ok.example.com/sub?token=keepme\n"
+        )
+    )
+    assert extractor.extract_from_message(msg) == [
+        "https://ok.example.com/sub?token=keepme"
+    ]

@@ -122,6 +122,8 @@ chmod 600 .env
 | `CF_WORKER_SECRET` | 是 | 随机长密钥 | 与 Worker Secret `WORKER_TOKEN` 保持一致 |
 | `CUSTOM_SUFFIX` | 否 | `\| 线路定制：@your_channel` | 节点统一改名后缀 |
 | `SUBSCRIPTION_DOMAIN_WHITELIST` | 否 | 留空 | Python 端提取链接可选域名白名单 |
+| `SUBSCRIPTION_DOMAIN_BLACKLIST` | 否 | 留空 | Python 端提取链接可选域名黑名单（逗号分隔，如 `.ads.net`） |
+| `SUBSCRIPTION_URL_EXCLUDE_PATTERNS` | 否 | 留空 | Python 端排除 URL 的可选正则列表（逗号分隔，如 `/live$`） |
 | `MAX_CONCURRENT_JOBS` | 否 | `2` | 流水线最大并发任务数 |
 | `MAX_RETRIES` | 否 | `3` | 可重试错误最大重试次数 |
 | `REQUEST_TIMEOUT` | 否 | `20` | Worker 请求超时（秒） |

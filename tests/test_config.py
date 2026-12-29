@@ -126,3 +126,24 @@ def test_web_monitor_mode_validation():
     bad_proxy_cfg = AppConfig(**{**web_cfg.__dict__, "web_monitor_proxy": "socks5://bad"})
     with pytest.raises(ConfigError):
         bad_proxy_cfg.validate_for_runtime()
+
+
+def test_subscription_blacklist_and_exclude_patterns_validation(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("SUBSCRIPTION_DOMAIN_BLACKLIST", "Promo.Example.com, .Ads.Net")
+    monkeypatch.setenv("SUBSCRIPTION_URL_EXCLUDE_PATTERNS", r"/live$, /clash$")
+    loaded = AppConfig.from_env(load_dotenv_file=False)
+    assert loaded.subscription_domain_blacklist == ("promo.example.com", ".ads.net")
+    assert loaded.subscription_url_exclude_patterns == (r"/live$", r"/clash$")
+
+    bad_regex_cfg = AppConfig(
+        bot_token="123456:TEST_TOKEN",
+        monitor_mode="web",
+        source_channels=("@public_ch",),
+        output_channel_id=-100999888777,
+        cf_worker_url="https://proxy.example.workers.dev",
+        cf_worker_secret="worker-secret",
+        subscription_url_exclude_patterns=("[unclosed",),
+        enable_channel_monitor=True,
+    )
+    with pytest.raises(ConfigError):
+        bad_regex_cfg.validate_for_runtime()

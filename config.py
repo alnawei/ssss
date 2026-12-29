@@ -100,6 +100,8 @@ class AppConfig:
     max_subscription_size: int = 5 * 1024 * 1024
     worker_max_response_size: int = 5 * 1024 * 1024
     subscription_domain_whitelist: Tuple[str, ...] = ()
+    subscription_domain_blacklist: Tuple[str, ...] = ()
+    subscription_url_exclude_patterns: Tuple[str, ...] = ()
     max_nodes_per_task: int = 5000
     retry_base_delay: int = 5
     retry_max_delay: int = 300
@@ -211,6 +213,12 @@ class AppConfig:
             worker_max_response_size=worker_max_resp,
             subscription_domain_whitelist=tuple(
                 d.lower() for d in parse_csv_list(os.getenv("SUBSCRIPTION_DOMAIN_WHITELIST"))
+            ),
+            subscription_domain_blacklist=tuple(
+                d.lower() for d in parse_csv_list(os.getenv("SUBSCRIPTION_DOMAIN_BLACKLIST"))
+            ),
+            subscription_url_exclude_patterns=parse_csv_list(
+                os.getenv("SUBSCRIPTION_URL_EXCLUDE_PATTERNS")
             ),
             max_nodes_per_task=parse_int(
                 os.getenv("MAX_NODES_PER_TASK"),
@@ -381,5 +389,15 @@ class AppConfig:
                         errors.append(str(exc))
         if self.failure_notify_enabled and not self.failure_notify_chat_id:
             errors.append("启用 FAILURE_NOTIFY_ENABLED=true 时必须配置 FAILURE_NOTIFY_CHAT_ID")
+        if self.subscription_url_exclude_patterns:
+            import re
+
+            for pattern in self.subscription_url_exclude_patterns:
+                try:
+                    re.compile(pattern, re.IGNORECASE)
+                except re.error as exc:
+                    errors.append(
+                        f"无效的 SUBSCRIPTION_URL_EXCLUDE_PATTERNS 正则 {pattern!r}: {exc}"
+                    )
         if errors:
             raise ConfigError("运行配置校验失败：\n- " + "\n- ".join(errors))

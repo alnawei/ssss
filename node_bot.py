@@ -107,7 +107,9 @@ class Application:
         self.config = config
         self.storage = Storage(config.database_path)
         self.extractor = SubscriptionExtractor(
-            domain_whitelist=config.subscription_domain_whitelist
+            domain_whitelist=config.subscription_domain_whitelist,
+            domain_blacklist=config.subscription_domain_blacklist,
+            url_exclude_patterns=config.subscription_url_exclude_patterns,
         )
         self.worker_client = WorkerClient(
             worker_url=config.cf_worker_url,
