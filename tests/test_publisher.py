@@ -251,3 +251,61 @@ async def test_publish_to_three_profiles_same_txt_distinct_meta_and_buttons(tmp_
     assert len(sent_records[1]["reply_markup"].inline_keyboard[0]) == 2
     assert sent_records[2]["reply_markup"].inline_keyboard[0][0].url == "https://example.com/3"
     assert list(tmp_dir.iterdir()) == []
+
+
+async def test_single_profile_two_channels_and_six_buttons(tmp_path: Path):
+    from publish_profiles import PublishButton, PublishProfile
+
+    profile = PublishProfile(
+        id="channel_1",
+        name="版本1",
+        channel_ids=(-100501, -100502),
+        filename_prefix="nodes_v1",
+        caption_title="版本1标题",
+        buttons=(
+            (
+                PublishButton(text="文本1", button_type="text", alert_text="提示1", callback_data="pbtn:channel_1:0:0"),
+                PublishButton(text="文本2", button_type="text", alert_text="提示2", callback_data="pbtn:channel_1:0:1"),
+            ),
+            (
+                PublishButton(text="文本3", button_type="text", alert_text="提示3", callback_data="pbtn:channel_1:1:0"),
+                PublishButton(text="文本4", button_type="text", alert_text="提示4", callback_data="pbtn:channel_1:1:1"),
+            ),
+            (
+                PublishButton(text="链接1", url="https://t.me/link_1", button_type="url"),
+                PublishButton(text="链接2", url="https://example.com/link_2", button_type="url"),
+            ),
+        ),
+    )
+
+    sent = []
+
+    class RecordingBot:
+        async def send_document(self, chat_id, document, caption, parse_mode, reply_markup=None):
+            sent.append(
+                (
+                    chat_id,
+                    document.filename,
+                    Path(document.path).read_text(encoding="utf-8"),
+                    caption,
+                    reply_markup,
+                )
+            )
+            return FakeSentMessage(message_id=len(sent) + 300)
+
+    tmp_dir = tmp_path / "two_ch_tmp"
+    pub = ChannelPublisher(RecordingBot(), temp_dir=str(tmp_dir), profiles=[profile])
+    outcome = await pub.publish_to_profiles(_make_task(title="Src"), _make_result(2))
+
+    assert outcome.all_succeeded is True
+    assert [r.profile_id for r in outcome.results] == [
+        "channel_1@-100501",
+        "channel_1@-100502",
+    ]
+    assert [item[0] for item in sent] == [-100501, -100502]
+    assert sent[0][2] == sent[1][2]
+    kb = sent[0][4].inline_keyboard
+    assert [len(row) for row in kb] == [2, 2, 2]
+    assert all(b.callback_data and b.callback_data.startswith("pbtn:") for row in kb[:2] for b in row)
+    assert all(b.url for b in kb[2])
+    assert list(tmp_dir.iterdir()) == []

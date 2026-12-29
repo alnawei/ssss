@@ -10,7 +10,7 @@ import signal
 import sys
 import uuid
 from pathlib import Path
-from typing import Optional, Union
+from typing import Dict, Optional, Union
 
 from aiogram import Bot, Dispatcher, F, Router, types
 from aiogram.client.default import DefaultBotProperties
@@ -22,6 +22,7 @@ from channel_monitor import ChannelConfigError, ChannelMonitor, SessionNotAuthor
 from config import AppConfig, ConfigError
 from logging_utils import setup_logging
 from pipeline import SubscriptionPipeline
+from publish_profiles import PublishButton, build_callback_registry
 from publisher import ChannelPublisher, build_manual_preview_caption
 from storage import Storage
 from subscription_extractor import SubscriptionExtractor
@@ -30,6 +31,22 @@ from web_channel_monitor import WebChannelMonitor
 from worker_client import WorkerClient
 
 logger = logging.getLogger(__name__)
+
+
+def build_callback_router(callback_registry: Dict[str, PublishButton]) -> Router:
+    """Build aiogram Router handling popup alerts for profile text buttons (pbtn:*)."""
+    router = Router(name="profile_button_callback_router")
+
+    @router.callback_query(F.data.startswith("pbtn:"))
+    async def handle_profile_button(callback: types.CallbackQuery) -> None:
+        btn = callback_registry.get(callback.data or "")
+        if btn is None:
+            await callback.answer("按钮内容已更新或已失效。", show_alert=False)
+            return
+        popup_text = (btn.alert_text or btn.text).strip()[:200]
+        await callback.answer(popup_text, show_alert=btn.show_alert)
+
+    return router
 
 
 def build_router(
@@ -134,6 +151,11 @@ class Application:
         publish_profiles = (
             config.load_publish_profiles() if config.enable_channel_monitor else ()
         )
+        self.callback_registry: Dict[str, PublishButton] = build_callback_registry(
+            publish_profiles
+        )
+        if self.callback_registry:
+            self.dp.include_router(build_callback_router(self.callback_registry))
         self.publisher = ChannelPublisher(
             bot=self.bot,
             output_channel_id=config.output_channel_id or "",
@@ -181,14 +203,20 @@ class Application:
         await self.worker_client.start()
         if self.config.enable_channel_monitor:
             for p in self.publisher.profiles:
-                btn_count = sum(len(row) for row in p.buttons)
+                flat_buttons = [btn for row in p.buttons for btn in row]
+                text_cnt = sum(1 for b in flat_buttons if b.button_type == "text")
+                copy_cnt = sum(1 for b in flat_buttons if b.button_type == "copy")
+                url_cnt = sum(1 for b in flat_buttons if b.button_type == "url")
                 logger.info(
-                    "已加载发布版本: id=%s name=%s channel=%s prefix=%s buttons=%d",
+                    "已加载发布版本: id=%s name=%s channels=%s prefix=%s buttons=%d(text=%d,copy=%d,url=%d)",
                     p.id,
                     p.name,
-                    p.channel_id,
+                    list(p.channel_ids),
                     p.filename_prefix,
-                    btn_count,
+                    len(flat_buttons),
+                    text_cnt,
+                    copy_cnt,
+                    url_cnt,
                 )
             await self.pipeline.start()
             assert self.monitor is not None
@@ -224,7 +252,8 @@ class Application:
             )
             wait_tasks = [shutdown_waiter]
 
-            if self.config.enable_manual_bot:
+            need_polling = self.config.enable_manual_bot or bool(self.callback_registry)
+            if need_polling:
                 polling_task = asyncio.create_task(
                     self.dp.start_polling(
                         self.bot,
@@ -234,7 +263,11 @@ class Application:
                     name="aiogram-polling",
                 )
                 wait_tasks.append(polling_task)
-                logger.info("aiogram 手动订阅 Bot 轮询已启动")
+                logger.info(
+                    "aiogram Bot 轮询已启动（manual_bot=%s, text_callbacks=%d）",
+                    self.config.enable_manual_bot,
+                    len(self.callback_registry),
+                )
 
             done, _pending = await asyncio.wait(
                 wait_tasks, return_when=asyncio.FIRST_COMPLETED

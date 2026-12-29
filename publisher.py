@@ -358,10 +358,19 @@ class ChannelPublisher:
         result: SubscriptionProcessResult,
         profile: PublishProfile,
         content: str,
+        target_channel_id: Optional[ChatTarget] = None,
+        delivery_key: Optional[str] = None,
         processed_at: Optional[datetime] = None,
     ) -> int:
         self.temp_dir.mkdir(parents=True, exist_ok=True)
-        unique_name = f"task_{task.id}_{profile.id}_{task.message_id}_{uuid.uuid4().hex}.txt"
+        chat_id = (
+            target_channel_id
+            if target_channel_id is not None
+            else profile.channel_id
+        )
+        key_label = delivery_key or profile.id
+        safe_key = _SAFE_FILENAME_RE.sub("_", key_label).strip("_") or profile.id
+        unique_name = f"task_{task.id}_{safe_key}_{task.message_id}_{uuid.uuid4().hex}.txt"
         tmp_path = self.temp_dir / unique_name
         download_filename = build_filename(
             task.channel_title,
@@ -387,7 +396,7 @@ class ChannelPublisher:
                 pass
 
             send_kwargs = {
-                "chat_id": profile.channel_id,
+                "chat_id": chat_id,
                 "document": FSInputFile(str(tmp_path), filename=download_filename),
                 "caption": caption,
                 "parse_mode": "HTML",
@@ -401,10 +410,10 @@ class ChannelPublisher:
                     sent = await self.bot.send_document(**send_kwargs)
                     sent_id = int(getattr(sent, "message_id", 0))
                     logger.info(
-                        "已自动发布订阅文件: task_id=%s profile=%s channel=%s nodes=%d telegram_msg_id=%s",
+                        "已自动发布订阅文件: task_id=%s target=%s channel=%s nodes=%d telegram_msg_id=%s",
                         task.id,
-                        profile.id,
-                        profile.channel_id,
+                        key_label,
+                        chat_id,
                         result.final_node_count,
                         sent_id,
                     )
@@ -413,8 +422,8 @@ class ChannelPublisher:
                     wait_seconds = max(1, int(getattr(exc, "retry_after", 5))) + 1
                     last_error = exc
                     logger.warning(
-                        "发布触发 Telegram FloodWait (profile=%s)，等待 %d 秒（第 %d/%d 次）",
-                        profile.id,
+                        "发布触发 Telegram FloodWait (target=%s)，等待 %d 秒（第 %d/%d 次）",
+                        key_label,
                         wait_seconds,
                         attempt,
                         self.max_send_retries,
@@ -430,8 +439,8 @@ class ChannelPublisher:
                     last_error = exc
                     wait_seconds = min(30, 2 ** attempt)
                     logger.warning(
-                        "发布遇到临时网络/服务端异常 (profile=%s, 第 %d/%d 次): %s",
-                        profile.id,
+                        "发布遇到临时网络/服务端异常 (target=%s, 第 %d/%d 次): %s",
+                        key_label,
                         attempt,
                         self.max_send_retries,
                         type(exc).__name__,
@@ -494,51 +503,60 @@ class ChannelPublisher:
         skipped: List[str] = []
 
         for profile in self.profiles:
-            if profile.id in skip_set:
-                skipped.append(profile.id)
-                continue
-            try:
-                sent_id = await self._send_profile_document(
-                    task=task,
-                    result=result,
-                    profile=profile,
-                    content=content,
-                    processed_at=processed_at,
-                )
-                outcomes.append(
-                    ProfilePublishResult(
-                        profile_id=profile.id,
-                        channel_id=profile.channel_id,
-                        succeeded=True,
-                        published_message_id=sent_id,
+            for delivery_key, target_chat_id in profile.delivery_targets():
+                if delivery_key in skip_set:
+                    skipped.append(delivery_key)
+                    continue
+                try:
+                    sent_id = await self._send_profile_document(
+                        task=task,
+                        result=result,
+                        profile=profile,
+                        content=content,
+                        target_channel_id=target_chat_id,
+                        delivery_key=delivery_key,
+                        processed_at=processed_at,
                     )
-                )
-            except PublishPermanentError as exc:
-                logger.error(
-                    "版本 %s 发布永久失败 (task_id=%s): %s", profile.id, task.id, exc
-                )
-                outcomes.append(
-                    ProfilePublishResult(
-                        profile_id=profile.id,
-                        channel_id=profile.channel_id,
-                        succeeded=False,
-                        error_reason=str(exc),
-                        retryable=False,
+                    outcomes.append(
+                        ProfilePublishResult(
+                            profile_id=delivery_key,
+                            channel_id=target_chat_id,
+                            succeeded=True,
+                            published_message_id=sent_id,
+                        )
                     )
-                )
-            except PublishRetryableError as exc:
-                logger.warning(
-                    "版本 %s 发布临时失败 (task_id=%s): %s", profile.id, task.id, exc
-                )
-                outcomes.append(
-                    ProfilePublishResult(
-                        profile_id=profile.id,
-                        channel_id=profile.channel_id,
-                        succeeded=False,
-                        error_reason=str(exc),
-                        retryable=True,
+                except PublishPermanentError as exc:
+                    logger.error(
+                        "目标 %s 发布永久失败 (task_id=%s): %s",
+                        delivery_key,
+                        task.id,
+                        exc,
                     )
-                )
+                    outcomes.append(
+                        ProfilePublishResult(
+                            profile_id=delivery_key,
+                            channel_id=target_chat_id,
+                            succeeded=False,
+                            error_reason=str(exc),
+                            retryable=False,
+                        )
+                    )
+                except PublishRetryableError as exc:
+                    logger.warning(
+                        "目标 %s 发布临时失败 (task_id=%s): %s",
+                        delivery_key,
+                        task.id,
+                        exc,
+                    )
+                    outcomes.append(
+                        ProfilePublishResult(
+                            profile_id=delivery_key,
+                            channel_id=target_chat_id,
+                            succeeded=False,
+                            error_reason=str(exc),
+                            retryable=True,
+                        )
+                    )
 
         return MultiPublishOutcome(
             results=tuple(outcomes),

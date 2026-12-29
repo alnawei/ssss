@@ -358,3 +358,97 @@ async def test_pipeline_partial_profile_failure_retries_only_failed_channel(
         "channel_2",
         "channel_3",
     }
+
+
+async def test_single_profile_two_channels_partial_retry_and_callback_router(
+    test_config: AppConfig, storage: Storage, monkeypatch
+):
+    from aiogram.exceptions import TelegramNetworkError
+    from node_bot import build_callback_router
+    from publish_profiles import PublishButton, PublishProfile, build_callback_registry
+
+    async def fast_sleep(_sec):
+        return None
+
+    monkeypatch.setattr("publisher.asyncio.sleep", fast_sleep)
+
+    profile = PublishProfile(
+        id="channel_1",
+        name="版本1",
+        channel_ids=(-100801, -100802),
+        filename_prefix="nodes_v1",
+        buttons=(
+            (
+                PublishButton(
+                    text="文本1",
+                    button_type="text",
+                    alert_text="这是弹窗提示1",
+                    show_alert=True,
+                    callback_data="pbtn:channel_1:0:0",
+                ),
+                PublishButton(
+                    text="链接1",
+                    url="https://example.com/1",
+                    button_type="url",
+                ),
+            ),
+        ),
+    )
+
+    deliveries = {-100801: 0, -100802: 0}
+    fail_second = {"enabled": True}
+
+    class FlakyTwoChBot:
+        async def send_document(self, chat_id, document, caption, parse_mode, reply_markup=None):
+            if chat_id == -100802 and fail_second["enabled"]:
+                raise TelegramNetworkError(method=MagicMock(), message="Ch2 outage")
+            deliveries[chat_id] += 1
+            return FakeSentMessage(message_id=700 + abs(chat_id) % 10)
+
+    fetcher = FakeFetcher({"https://two.example.com/sub": make_vmess(ps="HK 01")})
+    service = SubscriptionService(fetcher, custom_suffix=test_config.custom_suffix)
+    publisher = ChannelPublisher(
+        FlakyTwoChBot(),
+        temp_dir=test_config.temp_dir,
+        profiles=[profile],
+        max_send_retries=1,
+    )
+    pipeline = SubscriptionPipeline(test_config, storage, service, publisher)
+
+    enq = await storage.enqueue_message_task(
+        channel_id=-1001,
+        channel_title="Src",
+        message_id=401,
+        message_link="https://t.me/src/401",
+        urls=["https://two.example.com/sub"],
+    )
+    t1 = await storage.claim_next_task()
+    assert await pipeline.process_one_task(t1) == "retry"
+    assert deliveries == {-100801: 1, -100802: 0}
+    assert await storage.get_succeeded_profile_ids(enq.task_id) == {"channel_1@-100801"}
+
+    fail_second["enabled"] = False
+    t2 = await storage.get_task(enq.task_id)
+    assert await pipeline.process_one_task(t2) == "succeeded"
+    assert deliveries == {-100801: 1, -100802: 1}
+    assert await storage.get_succeeded_profile_ids(enq.task_id) == {
+        "channel_1@-100801",
+        "channel_1@-100802",
+    }
+
+    # Verify text-button callback router alerts properly
+    registry = build_callback_registry([profile])
+    router = build_callback_router(registry)
+    cb_handler = router.callback_query.handlers[0].callback
+
+    known_cb = MagicMock()
+    known_cb.data = "pbtn:channel_1:0:0"
+    known_cb.answer = AsyncMock()
+    await cb_handler(known_cb)
+    known_cb.answer.assert_awaited_once_with("这是弹窗提示1", show_alert=True)
+
+    unknown_cb = MagicMock()
+    unknown_cb.data = "pbtn:missing:0:0"
+    unknown_cb.answer = AsyncMock()
+    await cb_handler(unknown_cb)
+    unknown_cb.answer.assert_awaited_once_with("按钮内容已更新或已失效。", show_alert=False)

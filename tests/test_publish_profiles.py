@@ -229,13 +229,99 @@ def test_checked_in_example_templates_are_valid():
     for idx in (1, 2, 3):
         path = examples_dir / f"channel_{idx}.example.json"
         assert path.exists()
-    # Validate by loading copies in a temp dir logic via parser check
-    from publish_profiles import _parse_profile_file
+    from publish_profiles import _parse_profile_file, build_callback_registry
 
     ids = set()
+    loaded = []
     for idx in (1, 2, 3):
         prof = _parse_profile_file(examples_dir / f"channel_{idx}.example.json")
         assert prof.id == f"channel_{idx}"
         assert prof.id not in ids
         ids.add(prof.id)
-        assert build_inline_keyboard(prof.buttons) is not None
+        assert len(prof.channel_ids) == 2
+        assert len(prof.delivery_targets()) == 2
+        flat_buttons = [btn for row in prof.buttons for btn in row]
+        assert len(flat_buttons) == 6
+        assert [b.button_type for b in flat_buttons] == [
+            "text",
+            "text",
+            "text",
+            "text",
+            "url",
+            "url",
+        ]
+        kb = build_inline_keyboard(prof.buttons)
+        assert kb is not None
+        assert [len(row) for row in kb.inline_keyboard] == [2, 2, 2]
+        loaded.append(prof)
+
+    registry = build_callback_registry(loaded)
+    assert len(registry) == 12  # 3 templates * 4 text buttons each
+
+
+def test_text_copy_url_buttons_jsonc_and_delivery_targets(tmp_path: Path):
+    # JSONC comments must be stripped safely without touching https:// inside strings
+    jsonc_file = tmp_path / "channel_jsonc.json"
+    jsonc_file.write_text(
+        """
+        {
+          // 顶部行注释
+          "id": "ch_multi",
+          "channel_ids": [-10010, -10020, -10010, "@extra_ch"],
+          /* 块注释 */
+          "buttons": [
+            [
+              {"type": "text", "text": "说明", "alert_text": "弹窗内容", "show_alert": true},
+              {"type": "copy", "text": "复制", "copy_text": "COPY-ME-123"}
+            ],
+            [
+              {"type": "url", "text": "官网", "url": "https://example.com/a//b"}
+            ]
+          ]
+        }
+        """,
+        encoding="utf-8",
+    )
+    profiles = load_publish_profiles(str(tmp_path))
+    assert len(profiles) == 1
+    p = profiles[0]
+    assert p.channel_ids == (-10010, -10020, "@extra_ch")
+    assert p.delivery_targets() == (
+        ("ch_multi@-10010", -10010),
+        ("ch_multi@-10020", -10020),
+        ("ch_multi@@extra_ch", "@extra_ch"),
+    )
+    kb = build_inline_keyboard(p.buttons)
+    assert kb is not None
+    assert kb.inline_keyboard[0][0].callback_data.startswith("pbtn:ch_multi:")
+    assert kb.inline_keyboard[0][1].copy_text.text == "COPY-ME-123"
+    assert kb.inline_keyboard[1][0].url == "https://example.com/a//b"
+
+    # Reject alert_text > 200 chars
+    _write_json(
+        tmp_path / "channel_jsonc.json",
+        {
+            "id": "bad_alert",
+            "channel_ids": [-1001],
+            "buttons": [[{"type": "text", "text": "t", "alert_text": "x" * 201}]],
+        },
+    )
+    with pytest.raises(ConfigError):
+        load_publish_profiles(str(tmp_path))
+
+    # Reject copy_text > 256 chars
+    _write_json(
+        tmp_path / "channel_jsonc.json",
+        {
+            "id": "bad_copy",
+            "channel_ids": [-1001],
+            "buttons": [[{"type": "copy", "text": "c", "copy_text": "y" * 257}]],
+        },
+    )
+    with pytest.raises(ConfigError):
+        load_publish_profiles(str(tmp_path))
+
+    # Reject missing channel_ids / channel_id on enabled profile
+    _write_json(tmp_path / "channel_jsonc.json", {"id": "no_ch", "channel_ids": []})
+    with pytest.raises(ConfigError):
+        load_publish_profiles(str(tmp_path))
